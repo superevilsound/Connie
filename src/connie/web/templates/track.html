@@ -2,8 +2,15 @@
 {% block title %}{{ track.title }}{% endblock %}
 {% block body %}
   <section class="lede">
-    <h1>{{ artist.name }} — {{ track.title }}</h1>
-    <p>{{ release.title }} · {{ platform }} · goal {{ report.target }} real listens</p>
+    <div class="identity">
+      {% if track.artwork_url %}
+        <img class="artwork" src="{{ track.artwork_url }}" alt="" />
+      {% endif %}
+      <div>
+        <h1>{{ artist.name }} — {{ track.title }}</h1>
+        <p>{{ release.title }} · {{ platform }} · goal {{ report.target }} real listens{% if track.direct_link %} · <a href="{{ track.direct_link }}">open on spotify</a>{% endif %}</p>
+      </div>
+    </div>
   </section>
   <section class="stats">
     <article>
@@ -13,7 +20,7 @@
     </article>
     <article>
       <h2>28-day pace</h2>
-      <p class="figure">{{ report.pace_28 | pretty }}</p>
+      <p class="figure {% if on_pace %}pace-met{% endif %}">{{ report.pace_28 | pretty }}</p>
       <p class="meta">Listens per day across the last 28 complete days</p>
     </article>
     <article>
@@ -28,24 +35,218 @@
     </article>
   </section>
   <article class="panel">
-    <h2>Next action</h2>
+    <h2>Momentum</h2>
     <p>{{ report.review }}</p>
     {% if baseline is not none %}<p class="meta">Pre-campaign baseline {{ baseline }}</p>{% endif %}
-    <h3>Placements</h3>
+    {% if on_pace %}<p class="meta">Recent pace meets the pace still required.</p>{% elif on_pace == false %}<p class="meta">Recent pace is behind the pace still required.</p>{% else %}<p class="meta">Momentum stays unknown until a Spotify for Artists figure arrives.</p>{% endif %}
+  </article>
+  <article class="panel">
+    <h2>On playlists now</h2>
     <ul class="plain">
-      {% for placement in placements %}
-        <li>{{ placement.evidence_type }} · {{ placement.first_known | pretty }} to {{ placement.last_known | pretty }}</li>
+      {% for row in playlist_rows %}
+        <li {% if row.illegitimate %}class="bad"{% endif %}>
+          <strong>{{ row.name }}</strong>
+          · {{ row.standing }}
+          {% if row.curator %}· {{ row.curator }}{% endif %}
+          · {{ row.evidence }}
+          · {{ row.first_known | pretty }} to {{ row.last_known | pretty }}
+        </li>
       {% else %}
         <li>No confirmed add yet. A placement can be recorded before any listen figure arrives.</li>
       {% endfor %}
     </ul>
   </article>
   <article class="panel">
+    <h2>Analysis</h2>
+    {% if track.analysis_notice %}<p>{{ track.analysis_notice }}</p>{% endif %}
+    {% set fields = (track.analysis or {}).get("fields", {}) %}
+    <dl class="details">
+      {% for key, label in [
+        ("bpm", "BPM"),
+        ("key", "Key"),
+        ("meter", "Meter"),
+        ("vocal_gender", "Vocal gender"),
+        ("vocal_presence", "Vocal presence"),
+        ("genres", "Genres"),
+        ("subgenres", "Subgenres"),
+        ("moods", "Moods"),
+        ("character", "Character"),
+        ("movement", "Movement"),
+        ("instruments", "Instruments"),
+        ("energy", "Energy"),
+        ("emotional_profile", "Emotional profile"),
+        ("era", "Era")
+      ] %}
+        <div>
+          <dt>{{ label }}</dt>
+          <dd>{{ fields.get(key) or "unknown" }}</dd>
+        </div>
+      {% endfor %}
+    </dl>
+  </article>
+  <article class="panel">
+    <h2>Similar songs</h2>
+    <ul class="plain">
+      {% for comparison in track.comparisons %}
+        <li>
+          <strong>{{ comparison.reference_artist or "Unknown artist" }}</strong>
+          · {{ comparison.reference_track or "Untitled" }}
+          · {{ comparison.status }}
+          {% if comparison.link %}· <a href="{{ comparison.link }}">spotify</a>{% endif %}
+        </li>
+      {% else %}
+        <li>No similar songs yet. A closed Cyanite search is a notice, not a failed playlist match.</li>
+      {% endfor %}
+    </ul>
+  </article>
+  <article class="panel">
+    <h2>Identified playlists</h2>
+    <form method="get" action="/tracks/{{ track.id }}" class="filters">
+      <label>Sort
+        <select name="sort">
+          {% for value, label in [("followers", "Followers"), ("listeners", "Listeners"), ("activity", "Recent activity"), ("contact", "Confirmed contact")] %}
+            <option value="{{ value }}" {% if playlist_sort == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Source
+        <select name="source">
+          <option value="">Any</option>
+          {% for value in ["cyanite", "spotify_keyword", "manual"] %}
+            <option value="{{ value }}" {% if playlist_source == value %}selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Legitimacy
+        <select name="legitimacy">
+          <option value="">Any</option>
+          {% for value in ["legitimate", "unknown", "suspicious", "illegitimate"] %}
+            <option value="{{ value }}" {% if playlist_legitimacy == value %}selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Fee
+        <select name="fee">
+          <option value="">Any</option>
+          {% for value in ["none", "paid", "unknown"] %}
+            <option value="{{ value }}" {% if playlist_fee == value %}selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Contact
+        <select name="contact">
+          <option value="">Any</option>
+          <option value="confirmed" {% if playlist_contact == "confirmed" %}selected{% endif %}>Confirmed</option>
+          <option value="missing" {% if playlist_contact == "missing" %}selected{% endif %}>Not confirmed</option>
+        </select>
+      </label>
+      <button type="submit">Filter</button>
+    </form>
+    {% for row in targets %}
+      <section class="lead {% if row.playlist.legitimacy == 'illegitimate' %}bad{% endif %}">
+        <h3>
+          {{ row.playlist.name }}
+          <span class="tag">{{ row.playlist.source or "manual" }}</span>
+          {% if row.playlist.unverified %}<span class="tag">artist not verified</span>{% endif %}
+          {% if row.playlist.selected %}<span class="tag">selected</span>{% endif %}
+        </h3>
+        <p class="meta">
+          Followers {{ row.playlist.follower_count if row.playlist.follower_count is not none else "unknown" }}
+          · listeners {{ row.playlist.listener_count if row.playlist.listener_count is not none else "unknown" }}
+          · activity {{ row.playlist.activity_score if row.playlist.activity_score else "unknown" }}
+          · {{ row.playlist.legitimacy }}
+          · contact {{ "confirmed" if row.confirmed else "not confirmed" }}
+          · fee {{ row.fee }}
+        </p>
+        {% if row.playlist.unverified %}<p>The similar artist was not verified on this playlist.</p>{% endif %}
+        {% if row.playlist.activity_note %}<p class="meta">{{ row.playlist.activity_note }}</p>{% endif %}
+        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/select" class="inline">
+          <input type="hidden" name="selected" value="{{ 'no' if row.playlist.selected else 'yes' }}" />
+          <button type="submit">{{ "Remove" if row.playlist.selected else "Select" }}</button>
+        </form>
+        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/contact" class="inline">
+          <button type="submit">Find contact</button>
+        </form>
+        {% if row.playlist.contact_candidates %}
+          <ul class="plain">
+            {% for candidate in row.playlist.contact_candidates %}
+              <li>
+                {% if candidate.url %}<a href="{{ candidate.url }}">{{ candidate.title or candidate.url }}</a>{% endif %}
+                {% if candidate.address %}· {{ candidate.address }}{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/confirm" class="stack">
+          <label>Address <input name="address" value="{{ row.route.address if row.route else '' }}" required /></label>
+          <label>Route
+            <select name="kind">
+              <option value="email">Email</option>
+              <option value="form">Form</option>
+            </select>
+          </label>
+          <label>Fee
+            <select name="fee" required>
+              <option value="unknown">Unknown</option>
+              <option value="none">No fee</option>
+              <option value="paid">Paid</option>
+            </select>
+          </label>
+          <label>Curator <input name="curator_name" value="{{ row.playlist.owner_name }}" /></label>
+          <button type="submit">Confirm contact</button>
+        </form>
+      </section>
+    {% else %}
+      <p class="empty">No identified playlists for this filter. Pull analysis to load Cyanite matches.</p>
+    {% endfor %}
+  </article>
+  <article class="panel">
+    <h2>Pitches and replies</h2>
+    <p class="meta">Open outreach is a selected playlist with a confirmed contact whose pitch is queued, sent, or replied. A placed song leaves that list because the outreach succeeded.</p>
+    {% for label in ["placed", "replied", "sent", "queued", "declined", "draft"] %}
+      {% if pitch_groups[label] %}
+        <section class="group">
+          <h3>{{ label }}</h3>
+          <ul class="plain">
+            {% for pitch in pitch_groups[label] %}
+              <li {% if pitch.illegitimate %}class="bad"{% endif %}>
+                <strong>{{ pitch.playlist }}</strong>
+                {% if pitch.subject %}· {{ pitch.subject }}{% endif %}
+                {% if pitch.reply %}<span class="meta">{{ pitch.reply }}</span>{% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
+    {% endfor %}
+    {% if not pitch_groups["placed"] and not pitch_groups["replied"] and not pitch_groups["sent"] and not pitch_groups["queued"] and not pitch_groups["declined"] and not pitch_groups["draft"] %}
+      <p class="empty">No pitches for this track yet.</p>
+    {% endif %}
+  </article>
+  <article class="panel">
     <h2>Cyanite</h2>
-    <p>Find similar Spotify songs and playlist fits from the analyzed master. Matches stay pending, and nothing is pitched until you source the audience and confirm a real submission route.</p>
+    <p>Pull the finished analysis, playlist matches, and similar songs. A closed similar-song search stays a notice and does not block the playlist matches. Nothing is sent until you select a playlist and confirm the contact.</p>
     <form method="post" action="/tracks/{{ track.id }}/cyanite" class="stack">
-      <label>Cyanite library track id <input name="library_track_id" placeholder="Leave blank to look up the Spotify id" /></label>
-      <button type="submit">Find similar songs and playlists</button>
+      <label>Cyanite library track id <input name="library_track_id" placeholder="Leave blank when this track is already linked" /></label>
+      <button type="submit">Pull analysis</button>
+    </form>
+  </article>
+  <article class="panel">
+    <h2>Spotify</h2>
+    <p>Artwork and playlist lineups come from the Spotify API. Listening figures still come from a Spotify for Artists import. A curator playlist that Spotify will not open stays confirmed by the reply and is marked lineup not readable.</p>
+    <form method="post" action="/tracks/{{ track.id }}/spotify">
+      <button type="submit">Refresh artwork and lineups</button>
+    </form>
+  </article>
+  <article class="panel">
+    <h2>Launch campaign</h2>
+    <p>This opens one Spotify campaign for the selected playlists that already have a confirmed contact.</p>
+    <form method="post" action="/tracks/{{ track.id }}/launch" class="stack">
+      <label>Name <input name="name" value="{{ artist.name }} focus" /></label>
+      <label>Target date <input type="date" name="target_date" /></label>
+      <label>Baseline listens <input name="baseline_listens" inputmode="numeric" /></label>
+      <label>Tracked spend, cents <input name="tracked_spend_cents" value="0" /></label>
+      <button type="submit">Launch selected playlists</button>
     </form>
   </article>
   <article class="panel">

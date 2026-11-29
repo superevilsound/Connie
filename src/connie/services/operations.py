@@ -35,7 +35,8 @@ from connie.db.models import (
     utcnow,
 )
 from connie.domain.calendar import add_business_days, as_ny_date, next_business_morning
-from connie.discovery.cyanite import CyaniteClient, CyaniteMatches
+from connie.discovery.contacts import find_public_contacts
+from connie.discovery.cyanite import CyaniteClient, CyaniteMatches, LibraryTrackRef
 from connie.domain.legitimacy import classify_reply, looks_illegitimate, source_is_untrusted
 from connie.domain.metrics import (
     PaceReport,
@@ -206,6 +207,13 @@ def add_playlist(
     curator_email: str = "",
     curator_relationship: str = "none",
     accepts_followups: bool = False,
+    source: str | None = None,
+    follower_count: int | None = None,
+    listener_count: int | None = None,
+    unverified: bool | None = None,
+    fee: str = "unknown",
+    remember_source: bool = False,
+    remember_counts: bool = False,
 ) -> Playlist:
     platform = platform.strip().lower()
     canonical_id = canonical_id.strip()
@@ -213,6 +221,8 @@ def add_playlist(
         raise ValueError("Unknown legitimacy value.")
     if route_status not in {"confirmed", "stale", "blocked", "unknown", "illegitimate"}:
         raise ValueError("Unknown route status.")
+    if fee not in {"none", "paid", "unknown"}:
+        raise ValueError("Unknown fee.")
     playlist = session.scalar(
         select(Playlist).where(Playlist.platform == platform, Playlist.canonical_id == canonical_id)
     )
@@ -230,6 +240,15 @@ def add_playlist(
     playlist.illegitimate_reason = illegitimate_reason.strip()
     playlist.matching_tracks = matching_tracks.strip()
     playlist.is_goal = is_goal or playlist.is_goal
+    if remember_source and source is not None:
+        playlist.source = source
+    elif playlist.source in {"", None}:
+        playlist.source = source or "manual"
+    if remember_counts:
+        playlist.follower_count = follower_count
+        playlist.listener_count = listener_count
+    if unverified is not None:
+        playlist.unverified = unverified
     curator = None
     if curator_email.strip() or curator_name.strip():
         email = curator_email.strip().lower()
@@ -250,6 +269,7 @@ def add_playlist(
         address=route_address.strip(),
         instructions=route_instructions.strip(),
         status=route_status,
+        fee=fee,
         checked_at=checked_at,
     )
     session.add(route)
@@ -410,13 +430,16 @@ def _latest_route(session: Session, playlist_id: int) -> SubmissionRoute | None:
     )
 
 
-def rank_campaign(session: Session, campaign_id: int) -> list[Lead]:
+def rank_campaign(session: Session, campaign_id: int, playlist_ids: set[int] | None = None) -> list[Lead]:
     campaign = session.get(Campaign, campaign_id)
     if campaign is None:
         raise ValueError("Campaign not found.")
     _rule, weights = ranking_weights(session)
     comparison = _best_comparison(session, campaign.track_id)
+    policy = current_policy(session, campaign.id)
     playlists = session.scalars(select(Playlist).where(Playlist.platform == campaign.platform)).all()
+    if playlist_ids is not None:
+        playlists = [playlist for playlist in playlists if playlist.id in playlist_ids]
     leads: list[Lead] = []
     for playlist in playlists:
         route = _latest_route(session, playlist.id)
@@ -442,6 +465,8 @@ def rank_campaign(session: Session, campaign_id: int) -> list[Lead]:
             following_source=comparison.following_source if comparison else "",
             following_figure=comparison.following_figure if comparison else None,
             stale=route.status == "stale" if route else False,
+            fee=route.fee if route else "unknown",
+            paid_allowed=not (route and route.fee == "paid" and (policy is None or policy.paid_ceiling_cents <= 0)),
         )
         result = score_lead(item, weights)
         lead = session.scalar(select(Lead).where(Lead.campaign_id == campaign.id, Lead.playlist_id == playlist.id))
@@ -455,7 +480,7 @@ def rank_campaign(session: Session, campaign_id: int) -> list[Lead]:
         lead.rank_score = result.score
         lead.rank_reason = result.reason
         lead.rank_inputs = result.inputs
-        if lead.status not in {"queued", "sent", "suppressed"}:
+        if lead.status not in {"queued", "sent", "suppressed", "placed", "replied"}:
             lead.status = "recommended" if result.sendable else "held"
         leads.append(lead)
     session.flush()
@@ -595,6 +620,8 @@ def enqueue_pitch(session: Session, pitch_id: int, actor: str = "operator") -> S
     if pitch.status != "approved":
         raise ValueError("Only an approved pitch can be queued.")
     lead = pitch.lead
+    if lead.status == "placed":
+        raise ValueError("This song is already on the playlist. Outreach is closed.")
     campaign = lead.campaign
     if campaign.paused:
         raise ValueError("Campaign is paused.")
@@ -744,7 +771,14 @@ def record_placement(
                 if attempt.status == "sent":
                     attempt.outcome_add = trusted
     session.add(placement)
+    if trusted:
+        lead_query = select(Lead).where(Lead.playlist_id == playlist_id)
+        if campaign_id is not None:
+            lead_query = lead_query.where(Lead.campaign_id == campaign_id)
+        for lead in session.scalars(lead_query).all():
+            lead.status = "placed"
     audit(session, "placement", "playlist", str(playlist_id), evidence_type)
+    session.flush()
     return placement
 
 
@@ -901,6 +935,86 @@ def counted_playlist_streams(session: Session, track_id: int, platform: str, pla
     return total, covered
 
 
+STALE_PLACEMENT_DAYS = 14
+DECLINED_INTENTS = {"opt_out", "guaranteed_play", "removal", "fee", "bounce"}
+PITCH_STAGES = ("placed", "replied", "sent", "queued", "declined", "draft")
+
+
+def placement_standing(placement: Placement, today: date) -> str:
+    status = placement.lineup_status or "unchecked"
+    if status == "not_readable":
+        return "lineup not readable"
+    if status == "absent":
+        return "not on the playlist"
+    if status == "confirmed":
+        return "on playlist"
+    if placement.last_known is None or (today - placement.last_known).days > STALE_PLACEMENT_DAYS:
+        return "unchecked"
+    return "on playlist"
+
+
+def _curator_name(session: Session, playlist: Playlist) -> str:
+    route = session.scalar(
+        select(SubmissionRoute).where(SubmissionRoute.playlist_id == playlist.id).order_by(SubmissionRoute.id.desc())
+    )
+    if route is not None and route.curator is not None and route.curator.name:
+        return route.curator.name
+    return playlist.owner_name
+
+
+def _pitch_stage(pitch: Pitch, placed_ids: set[int]) -> str:
+    inbound = [message for message in pitch.messages if message.direction == "inbound"]
+    if pitch.status == "sent" and pitch.lead.playlist_id in placed_ids:
+        return "placed"
+    if inbound and inbound[-1].intent in DECLINED_INTENTS:
+        return "declined"
+    if inbound:
+        return "replied"
+    if pitch.status == "sent":
+        return "sent"
+    if pitch.status == "approved" or any(attempt.status == "pending" for attempt in pitch.attempts):
+        return "queued"
+    return "draft"
+
+
+def _playlist_rows(session: Session, placements: list[Placement], today: date) -> list[dict]:
+    rows = []
+    for placement in placements:
+        playlist = session.get(Playlist, placement.playlist_id)
+        if playlist is None:
+            continue
+        rows.append(
+            {
+                "name": playlist.name,
+                "curator": _curator_name(session, playlist),
+                "first_known": placement.first_known,
+                "last_known": placement.last_known,
+                "evidence": placement.evidence_type.replace("_", " "),
+                "standing": placement_standing(placement, today),
+                "illegitimate": playlist.legitimacy == "illegitimate",
+            }
+        )
+    return rows
+
+
+def _pitch_groups(session: Session, track_id: int, placed_ids: set[int]) -> dict[str, list[dict]]:
+    groups = {stage: [] for stage in PITCH_STAGES}
+    pitches = session.scalars(
+        select(Pitch).join(Lead).join(Campaign).where(Campaign.track_id == track_id).order_by(Pitch.id.desc())
+    ).all()
+    for pitch in pitches:
+        inbound = [message for message in pitch.messages if message.direction == "inbound"]
+        groups[_pitch_stage(pitch, placed_ids)].append(
+            {
+                "playlist": pitch.lead.playlist.name,
+                "subject": pitch.subject,
+                "reply": inbound[-1].body if inbound else "",
+                "illegitimate": pitch.lead.playlist.legitimacy == "illegitimate",
+            }
+        )
+    return groups
+
+
 def dashboard_for_track(session: Session, track_id: int, today: date | None = None) -> dict:
     today = today or datetime.now(timezone.utc).date()
     track = session.get(Track, track_id)
@@ -926,7 +1040,11 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
     sent_leads = session.scalars(
         select(Lead)
         .join(Campaign)
-        .where(Campaign.track_id == track_id, Campaign.platform == platform, Lead.status.in_(("sent", "replied", "exception")))
+        .where(
+            Campaign.track_id == track_id,
+            Campaign.platform == platform,
+            Lead.status.in_(("sent", "replied", "exception", "placed")),
+        )
     ).all()
     first_pitch_ids = set()
     for lead in sent_leads:
@@ -953,7 +1071,8 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
             )
         ).all()
     )
-    placements = session.scalars(select(Placement).where(Placement.track_id == track_id, Placement.trusted.is_(True))).all()
+    all_placements = list(session.scalars(select(Placement).where(Placement.track_id == track_id)).all())
+    placements = [item for item in all_placements if item.trusted]
     promising = None
     weak = None
     if reported and reported > 0 and playlist_ids:
@@ -970,6 +1089,10 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
         weak_playlist=weak,
     )
     coverage = (covered / len(first_pitch_ids)) if first_pitch_ids else None
+    on_pace = None
+    if pace_28 is not None and pace is not None:
+        on_pace = pace_28 >= pace
+    placed_ids = {item.playlist_id for item in placements}
     report = PaceReport(
         target=target,
         lifetime=lifetime,
@@ -998,7 +1121,70 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
         "confirmed_adds": len({(item.track_id, item.playlist_id) for item in placements}),
         "baseline": campaign.baseline_listens if campaign else None,
         "unused_reply_probe": replies,
+        "playlist_rows": _playlist_rows(session, all_placements, today),
+        "pitch_groups": _pitch_groups(session, track_id, placed_ids),
+        "on_pace": on_pace,
     }
+
+
+def promotion_cards(session: Session, today: date | None = None) -> list[dict]:
+    today = today or datetime.now(timezone.utc).date()
+    campaigns = session.scalars(
+        select(Campaign).where(Campaign.platform == "spotify").order_by(Campaign.id.desc())
+    ).all()
+    cards = []
+    for campaign in campaigns:
+        board = dashboard_for_track(session, campaign.track_id, today)
+        report: PaceReport = board["report"]
+        cards.append(
+            {
+                "name": campaign.name,
+                "artist": board["artist"].name,
+                "title": board["track"].title,
+                "track_id": campaign.track_id,
+                "artwork_url": board["track"].artwork_url or "",
+                "lifetime": report.lifetime,
+                "pace_28": report.pace_28,
+                "required_daily": report.required_daily,
+                "on_pace": board["on_pace"],
+                "playlists": board["confirmed_adds"],
+                "waiting": len(board["pitch_groups"]["sent"]),
+                "status": "paused" if campaign.paused else campaign.status,
+            }
+        )
+    return cards
+
+
+def refresh_spotify_track(session: Session, track_id: int, client, today: date | None = None) -> str:
+    today = today or datetime.now(timezone.utc).date()
+    track = session.get(Track, track_id)
+    if track is None:
+        raise ValueError("Track not found.")
+    spotify_id = _spotify_id(session, track)
+    if not spotify_id:
+        raise ValueError("This track needs a Spotify track id before Spotify can identify it.")
+    identity = client.identity(spotify_id)
+    track.artwork_url = identity.artwork_url
+    checked = 0
+    unreadable = 0
+    placements = session.scalars(select(Placement).where(Placement.track_id == track.id)).all()
+    for placement in placements:
+        playlist = session.get(Playlist, placement.playlist_id)
+        if playlist is None or playlist.platform != "spotify":
+            continue
+        result = client.lineup(playlist.canonical_id, spotify_id)
+        checked += 1
+        placement.lineup_status = result if result in {"present", "absent", "not_readable", "unchecked"} else "unchecked"
+        if result == "present":
+            placement.lineup_status = "confirmed"
+            placement.last_known = today
+        elif result == "not_readable":
+            unreadable += 1
+    audit(session, "spotify_refresh", "track", str(track.id), f"{checked} playlists")
+    return (
+        f"Spotify artwork saved. Checked {checked} playlists; {unreadable} lineups are not readable. "
+        "Stream counts still come from a Spotify for Artists import."
+    )
 
 
 def export_artist_csv(session: Session, artist_id: int, today: date | None = None) -> str:
@@ -1173,6 +1359,9 @@ def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMat
             select(Playlist).where(Playlist.platform == "spotify", Playlist.canonical_id == canonical)
         )
         if existing is not None:
+            if existing.source in {"", "manual"}:
+                existing.source = "cyanite"
+            _note_match(existing, track.title)
             if illegitimate:
                 existing.legitimacy = "illegitimate"
                 existing.illegitimate_reason = "Cyanite description offers artificial or guaranteed plays."
@@ -1191,9 +1380,369 @@ def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMat
             route_status="illegitimate" if illegitimate else "unknown",
             route_kind="manual",
             route_instructions="Cyanite suggestion. Confirm the curator and the submission route before pitching.",
+            source="cyanite",
+            remember_source=True,
         )
         added += 1
     return added
+
+
+def _note_match(playlist: Playlist, title: str) -> None:
+    names = [part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()]
+    if title not in names:
+        names.append(title)
+    playlist.matching_tracks = ", ".join(names)
+
+
+def cyanite_focus_tracks(session: Session) -> list[Track]:
+    return list(
+        session.scalars(
+            select(Track)
+            .join(PlatformId)
+            .where(PlatformId.platform == "cyanite")
+            .order_by(Track.title)
+        ).all()
+    )
+
+
+def _ensure_library_track(session: Session, ref: LibraryTrackRef) -> tuple[Track, bool]:
+    linked = session.scalar(
+        select(PlatformId).where(PlatformId.platform == "cyanite", PlatformId.external_id == ref.library_id)
+    )
+    if linked is not None:
+        track = session.get(Track, linked.track_id)
+        if track is None:
+            raise ValueError("The Cyanite library id points at a missing track.")
+        track.is_focus = True
+        return track, False
+    if ref.external_id:
+        spotify = session.scalar(
+            select(PlatformId).where(PlatformId.platform == "spotify", PlatformId.external_id == ref.external_id)
+        )
+        if spotify is not None:
+            track = session.get(Track, spotify.track_id)
+            if track is None:
+                raise ValueError("The Spotify id points at a missing track.")
+            _remember_cyanite_id(session, track.id, ref.library_id)
+            track.is_focus = True
+            return track, False
+    artist_name, song = _split_cyanite_title(ref.title)
+    artist_name = artist_name or "Cyanite library"
+    song = song or ref.title or "Untitled"
+    artist = session.scalar(select(Artist).where(Artist.name == artist_name))
+    if artist is None:
+        artist = Artist(name=artist_name)
+        session.add(artist)
+        session.flush()
+    release = session.scalar(select(Release).where(Release.artist_id == artist.id, Release.title == song))
+    if release is None:
+        release = Release(artist_id=artist.id, title=song)
+        session.add(release)
+        session.flush()
+    track = Track(release_id=release.id, title=song, is_focus=True)
+    if ref.external_id:
+        track.direct_link = f"https://open.spotify.com/track/{ref.external_id}"
+    session.add(track)
+    session.flush()
+    session.add(PlatformId(track_id=track.id, platform="cyanite", external_id=ref.library_id))
+    if ref.external_id:
+        session.add(PlatformId(track_id=track.id, platform="spotify", external_id=ref.external_id))
+    return track, True
+
+
+def sync_cyanite_library(session: Session, client: CyaniteClient) -> str:
+    created = 0
+    linked = 0
+    for ref in client.library_tracks():
+        _track, is_new = _ensure_library_track(session, ref)
+        if is_new:
+            created += 1
+        else:
+            linked += 1
+    audit(session, "cyanite_sync", "library", "", f"{created} new")
+    session.flush()
+    return f"Cyanite library synced. {created} new focus tracks, {linked} already linked."
+
+
+def upload_focus_track(
+    session: Session,
+    client: CyaniteClient,
+    *,
+    filename: str,
+    data: bytes,
+    title: str,
+    external_id: str = "",
+) -> str:
+    ref = client.upload_master(filename, data, title=title.strip() or filename, external_id=external_id.strip())
+    track, _is_new = _ensure_library_track(session, ref)
+    track.analysis_notice = "Uploaded to Cyanite. Pull analysis after it finishes."
+    audit(session, "cyanite_upload", "track", str(track.id), ref.library_id)
+    return f"Uploaded {track.title} to Cyanite. Pull analysis after it finishes."
+
+
+def note_cyanite_library_event(session: Session, library_id: str) -> None:
+    if not library_id.strip():
+        return
+    row = session.scalar(
+        select(PlatformId).where(PlatformId.platform == "cyanite", PlatformId.external_id == library_id.strip())
+    )
+    if row is None:
+        return
+    track = session.get(Track, row.track_id)
+    if track is None:
+        return
+    track.analysis_notice = "Cyanite finished work on this library track. Pull analysis to load it."
+
+
+def pull_cyanite_analysis(session: Session, track_id: int, client: CyaniteClient, spotify_client=None) -> str:
+    track = session.get(Track, track_id)
+    if track is None:
+        raise ValueError("Track not found.")
+    stored = session.scalar(
+        select(PlatformId).where(PlatformId.track_id == track.id, PlatformId.platform == "cyanite")
+    )
+    if stored is None or not stored.external_id:
+        raise ValueError("This track is not in the Cyanite library yet.")
+    report = client.analysis(stored.external_id)
+    if report.status != "finished":
+        track.analysis_notice = report.notice or "Cyanite has not finished this analysis yet."
+        return track.analysis_notice
+    track.analysis = report.details
+    track.analysis_notice = ""
+    spotify_id = _spotify_id(session, track)
+    if spotify_id:
+        matches = client.matches_for_spotify_track(spotify_id, library_track_id=stored.external_id)
+    else:
+        matches = CyaniteMatches(
+            library_track_id=stored.external_id,
+            songs=[],
+            playlists=client.playlist_matches(stored.external_id),
+            notice="Add a Spotify track id to search for similar songs.",
+        )
+    songs = _store_cyanite_songs(session, track, matches)
+    playlists = _store_cyanite_playlists(session, track, matches)
+    extra = ""
+    if spotify_client is not None and matches.songs:
+        extra = _keyword_playlists(session, track, spotify_client, matches)
+    campaign = session.scalar(
+        select(Campaign).where(Campaign.track_id == track.id, Campaign.platform == "spotify").order_by(Campaign.id.desc())
+    )
+    if campaign is not None:
+        rank_campaign(session, campaign.id)
+    notice = (
+        f"Analysis saved. Cyanite returned {songs} similar songs and {playlists} playlist matches. "
+        "Playlist matches stay unsendsable until a contact is confirmed."
+    )
+    if matches.notice:
+        track.analysis_notice = matches.notice
+        notice = f"{notice} {matches.notice}"
+    return notice + extra
+
+
+def _keyword_playlists(session: Session, track: Track, spotify_client, matches: CyaniteMatches) -> str:
+    names: list[str] = []
+    for song in matches.songs:
+        artist_name, _song = _split_cyanite_title(song.title)
+        if artist_name and artist_name not in names:
+            names.append(artist_name)
+    added = 0
+    for name in names:
+        for hit in spotify_client.search_playlists(name):
+            existing = session.scalar(
+                select(Playlist).where(Playlist.platform == "spotify", Playlist.canonical_id == hit.playlist_id)
+            )
+            if existing is not None:
+                continue
+            add_playlist(
+                session,
+                platform="spotify",
+                canonical_id=hit.playlist_id,
+                name=hit.name,
+                owner_name=hit.owner,
+                source_url=hit.url,
+                matching_tracks=track.title,
+                legitimacy="unknown",
+                activity_note=f"Spotify search for {name}. The artist was not verified on this playlist.",
+                route_status="unknown",
+                route_kind="manual",
+                route_instructions="Keyword candidate. The similar artist was not verified on this playlist.",
+                source="spotify_keyword",
+                follower_count=hit.follower_count,
+                remember_source=True,
+                remember_counts=True,
+                unverified=True,
+            )
+            added += 1
+    return f" Spotify keyword search added {added} unverified playlists."
+
+
+def identified_playlists(
+    session: Session,
+    track: Track,
+    *,
+    sort: str = "followers",
+    source: str = "",
+    legitimacy: str = "",
+    fee: str = "",
+    contact: str = "",
+) -> list[dict]:
+    rows = []
+    for playlist in session.scalars(select(Playlist).where(Playlist.platform == "spotify")).all():
+        names = [part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()]
+        if track.title not in names:
+            continue
+        if source and playlist.source != source:
+            continue
+        if legitimacy and playlist.legitimacy != legitimacy:
+            continue
+        route = _latest_route(session, playlist.id)
+        route_fee = route.fee if route else "unknown"
+        if fee and route_fee != fee:
+            continue
+        confirmed = bool(
+            route
+            and route.status == "confirmed"
+            and ((route.address or "").strip() or (route.curator and route.curator.email))
+        )
+        if contact == "confirmed" and not confirmed:
+            continue
+        if contact == "missing" and confirmed:
+            continue
+        rows.append(
+            {
+                "playlist": playlist,
+                "route": route,
+                "confirmed": confirmed,
+                "fee": route_fee,
+            }
+        )
+
+    def sort_key(row: dict):
+        playlist = row["playlist"]
+        if sort == "contact":
+            return (0 if row["confirmed"] else 1, playlist.name.lower())
+        if sort == "listeners":
+            value = playlist.listener_count
+        elif sort == "activity":
+            value = playlist.activity_score if playlist.activity_score else None
+        else:
+            value = playlist.follower_count
+        return (value is None, -(value or 0), playlist.name.lower())
+
+    rows.sort(key=sort_key)
+    return rows
+
+
+def set_playlist_selected(session: Session, playlist_id: int, selected: bool) -> str:
+    playlist = session.get(Playlist, playlist_id)
+    if playlist is None:
+        raise ValueError("Playlist not found.")
+    playlist.selected = selected
+    return f"{playlist.name} {'selected' if selected else 'removed from the selection'}."
+
+
+def search_playlist_contact(session: Session, playlist_id: int, fetch=None) -> str:
+    playlist = session.get(Playlist, playlist_id)
+    if playlist is None:
+        raise ValueError("Playlist not found.")
+    route = _latest_route(session, playlist.id)
+    curator = route.curator.name if route is not None and route.curator is not None else playlist.owner_name
+    playlist.contact_candidates = find_public_contacts(playlist.name, curator, fetch=fetch)
+    audit(session, "contact_search", "playlist", str(playlist.id), str(len(playlist.contact_candidates)))
+    session.flush()
+    return (
+        f"Found {len(playlist.contact_candidates)} public pages for {playlist.name}. "
+        "Confirm the address, whether it is an email or a form, and whether there is a fee."
+    )
+
+
+def confirm_playlist_contact(
+    session: Session,
+    playlist_id: int,
+    *,
+    address: str,
+    kind: str,
+    fee: str,
+    curator_name: str = "",
+) -> str:
+    playlist = session.get(Playlist, playlist_id)
+    if playlist is None:
+        raise ValueError("Playlist not found.")
+    if kind not in {"email", "form"}:
+        raise ValueError("Say whether the route is an email or a form.")
+    if fee not in {"none", "paid", "unknown"}:
+        raise ValueError("Record whether there is a fee.")
+    if not address.strip():
+        raise ValueError("Confirm an address before this playlist can be queued.")
+    add_playlist(
+        session,
+        platform=playlist.platform,
+        canonical_id=playlist.canonical_id,
+        name=playlist.name,
+        owner_name=playlist.owner_name,
+        source_url=playlist.source_url,
+        checked_at=playlist.checked_at,
+        activity_score=playlist.activity_score or 0,
+        activity_note=playlist.activity_note,
+        legitimacy=playlist.legitimacy,
+        illegitimate_reason=playlist.illegitimate_reason,
+        matching_tracks=playlist.matching_tracks,
+        is_goal=playlist.is_goal,
+        route_status="confirmed",
+        route_kind=kind,
+        route_address=address,
+        curator_name=curator_name or playlist.owner_name,
+        fee=fee,
+        source=playlist.source,
+        follower_count=playlist.follower_count,
+        listener_count=playlist.listener_count,
+        unverified=playlist.unverified,
+        remember_source=True,
+        remember_counts=True,
+    )
+    audit(session, "confirm_contact", "playlist", str(playlist.id), kind)
+    if kind == "form":
+        return f"Contact confirmed for {playlist.name}. Form routes stay a manual task."
+    if fee == "paid":
+        return f"Contact confirmed for {playlist.name}. A fee does not send unless the campaign ceiling allows it."
+    return f"Contact confirmed for {playlist.name}."
+
+
+def launch_selected_campaign(
+    session: Session,
+    track_id: int,
+    *,
+    name: str,
+    target_date: date | None,
+    baseline_listens: int | None,
+    tracked_spend_cents: int,
+) -> Campaign:
+    track = session.get(Track, track_id)
+    if track is None:
+        raise ValueError("Track not found.")
+    chosen = [
+        row["playlist"]
+        for row in identified_playlists(session, track)
+        if row["playlist"].selected and row["confirmed"]
+    ]
+    if not chosen:
+        raise ValueError("Select playlists with a confirmed contact before launching.")
+    campaign = session.scalar(
+        select(Campaign).where(Campaign.track_id == track.id, Campaign.platform == "spotify").order_by(Campaign.id.desc())
+    )
+    if campaign is None:
+        campaign = create_campaign(
+            session,
+            track_id=track.id,
+            platform="spotify",
+            name=name.strip() or f"{track.title} focus",
+            target_date=target_date,
+            baseline_listens=baseline_listens,
+            tracked_spend_cents=tracked_spend_cents,
+        )
+        session.flush()
+    rank_campaign(session, campaign.id, {playlist.id for playlist in chosen})
+    return campaign
 
 
 def campaign_list(session: Session) -> list[Campaign]:

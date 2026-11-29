@@ -1,10 +1,49 @@
 {% extends "base.html" %}
-{% block title %}Roster{% endblock %}
+{% block title %}Promotions{% endblock %}
 {% block body %}
   <section class="lede">
-    <h1>Roster</h1>
-    <p>Artists, the label voice, and the comparisons Connie is allowed to mention.</p>
+    <h1>Promotions</h1>
+    <p>Each Spotify campaign, with its pace, the playlists it is on, and pitches still waiting for a reply.</p>
   </section>
+  {% if promotions %}
+    <section class="board">
+      {% for card in promotions %}
+        <a class="card" href="/tracks/{{ card.track_id }}">
+          <p class="meta">{{ card.artist }} · {{ card.name }} · {{ card.status }}</p>
+          <strong>{{ card.title }}</strong>
+          <p class="figure {% if card.on_pace %}pace-met{% endif %}">{{ card.lifetime | pretty }}</p>
+          <p class="meta">28-day pace {{ card.pace_28 | pretty }} · required {{ card.required_daily | pretty }}</p>
+          <p class="meta">{{ card.playlists }} confirmed playlist{{ '' if card.playlists == 1 else 's' }} · {{ card.waiting }} waiting on a reply</p>
+        </a>
+      {% endfor %}
+    </section>
+  {% else %}
+    <p class="empty">No Spotify promotion is open yet.</p>
+  {% endif %}
+
+  <article class="panel">
+    <h2>Cyanite library</h2>
+    <p>A focus track is a song Cyanite has analyzed. The seed track stays off this list until it is linked.</p>
+    <ul class="track-list">
+      {% for track in focus_tracks %}
+        <li>
+          <a href="/tracks/{{ track.id }}">{{ track.release.artist.name }} — {{ track.title }}</a>
+          <span class="tag">Focus</span>
+        </li>
+      {% else %}
+        <li>No Cyanite library track is linked yet.</li>
+      {% endfor %}
+    </ul>
+    <form method="post" action="/cyanite/sync">
+      <button type="submit">Sync library</button>
+    </form>
+    <form method="post" action="/cyanite/upload" enctype="multipart/form-data" class="stack">
+      <label>Title <input name="title" placeholder="Song title" /></label>
+      <label>Spotify track id <input name="external_id" placeholder="Optional" /></label>
+      <label>Master, mp3 up to 15 minutes <input type="file" name="upload" accept="audio/mpeg,.mp3" required /></label>
+      <button type="submit">Upload for analysis</button>
+    </form>
+  </article>
 
   {% for artist in artists %}
     <article class="panel">

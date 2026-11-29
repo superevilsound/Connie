@@ -39,6 +39,33 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 def create_schema(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    if engine.dialect.name != "sqlite":
+        return
+    additions = {
+        "tracks": [
+            ("artwork_url", "TEXT DEFAULT ''"),
+            ("analysis", "TEXT DEFAULT '{}'"),
+            ("analysis_notice", "TEXT DEFAULT ''"),
+        ],
+        "playlists": [
+            ("source", "TEXT DEFAULT 'manual'"),
+            ("follower_count", "INTEGER"),
+            ("listener_count", "INTEGER"),
+            ("selected", "INTEGER DEFAULT 0"),
+            ("unverified", "INTEGER DEFAULT 0"),
+            ("contact_candidates", "TEXT DEFAULT '[]'"),
+        ],
+        "submission_routes": [("fee", "TEXT DEFAULT 'unknown'")],
+        "placements": [("lineup_status", "TEXT DEFAULT 'unchecked'")],
+    }
+    with engine.connect() as connection:
+        for table, columns in additions.items():
+            rows = connection.exec_driver_sql(f"PRAGMA table_info({table})").all()
+            names = {row[1] for row in rows}
+            for column, ddl in columns:
+                if column not in names:
+                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        connection.commit()
 
 
 @contextmanager

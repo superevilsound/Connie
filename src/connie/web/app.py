@@ -13,9 +13,11 @@ from sqlalchemy.orm import Session
 
 from connie.config import database_url
 from connie.discovery.cyanite import CyaniteError, client_from_env, webhook_signature_matches
+from connie.platforms.spotify import SpotifyError
+from connie.platforms.spotify import client_from_env as spotify_client_from_env
 from pathlib import Path
 
-from connie.db.models import Artist, Campaign, Playlist
+from connie.db.models import Artist, Campaign, Playlist, Track
 from connie.db.session import create_schema, make_engine, make_session_factory
 from connie.drafts.base import OllamaDrafter, TemplateDrafter
 from connie.imports.csv_import import parse_date, parse_optional_int
@@ -69,6 +71,17 @@ def create_app(url: str | None = None) -> FastAPI:
         signature = request.headers.get("signature", "")
         if not webhook_signature_matches(secret, signature, body):
             return Response(status_code=400)
+        resource = event.get("resource") or {}
+        library_id = str(resource.get("id") or "") if isinstance(resource, dict) else ""
+        if library_id:
+            session = factory()
+            try:
+                ops.note_cyanite_library_event(session, library_id)
+                session.commit()
+            except Exception:
+                session.rollback()
+            finally:
+                session.close()
         return Response(status_code=200)
 
     @app.get("/", response_class=HTMLResponse)
@@ -78,7 +91,9 @@ def create_app(url: str | None = None) -> FastAPI:
             "roster.html",
             {
                 "artists": ops.load_roster(session),
+                "promotions": ops.promotion_cards(session, date.today()),
                 "voice": ops.current_voice(session),
+                "focus_tracks": ops.cyanite_focus_tracks(session),
                 "notice": notice,
             },
         )
@@ -169,13 +184,71 @@ def create_app(url: str | None = None) -> FastAPI:
         return go("/", "Comparison recorded.")
 
     @app.get("/tracks/{track_id}", response_class=HTMLResponse)
-    def track_dashboard(track_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+    def track_dashboard(
+        track_id: int,
+        request: Request,
+        notice: str = "",
+        sort: str = "followers",
+        source: str = "",
+        legitimacy: str = "",
+        fee: str = "",
+        contact: str = "",
+        session: Session = Depends(session_dep),
+    ):
         board = ops.dashboard_for_track(session, track_id, date.today())
+        targets = ops.identified_playlists(
+            session,
+            board["track"],
+            sort=sort if sort in {"followers", "listeners", "activity", "contact"} else "followers",
+            source=source,
+            legitimacy=legitimacy,
+            fee=fee,
+            contact=contact,
+        )
         return TEMPLATES.TemplateResponse(
             request,
             "track.html",
-            {"notice": notice, "today": date.today(), **board},
+            {
+                "notice": notice,
+                "today": date.today(),
+                "targets": targets,
+                "playlist_sort": sort,
+                "playlist_source": source,
+                "playlist_legitimacy": legitimacy,
+                "playlist_fee": fee,
+                "playlist_contact": contact,
+                **board,
+            },
         )
+
+    @app.post("/cyanite/sync")
+    def cyanite_sync(session: Session = Depends(session_dep)):
+        try:
+            notice = ops.sync_cyanite_library(session, client_from_env())
+        except CyaniteError as exc:
+            return go("/", str(exc))
+        return go("/", notice)
+
+    @app.post("/cyanite/upload")
+    async def cyanite_upload(
+        upload: UploadFile = File(...),
+        title: str = Form(""),
+        external_id: str = Form(""),
+        session: Session = Depends(session_dep),
+    ):
+        data = await upload.read()
+        try:
+            notice = ops.upload_focus_track(
+                session,
+                client_from_env(),
+                filename=upload.filename or "track.mp3",
+                data=data,
+                title=title,
+                external_id=external_id,
+            )
+        except CyaniteError as exc:
+            return go("/", str(exc))
+        return go("/", notice)
 
     @app.post("/tracks/{track_id}/cyanite")
     def cyanite_matches(
@@ -184,13 +257,94 @@ def create_app(url: str | None = None) -> FastAPI:
         session: Session = Depends(session_dep),
     ):
         try:
-            notice = ops.import_cyanite_matches(
+            if library_track_id.strip():
+                track = session.get(Track, track_id)
+                if track is not None:
+                    ops._remember_cyanite_id(session, track.id, library_track_id.strip())
+                    track.is_focus = True
+            try:
+                spotify = spotify_client_from_env()
+            except SpotifyError:
+                spotify = None
+            notice = ops.pull_cyanite_analysis(session, track_id, client_from_env(), spotify)
+            if spotify is None:
+                notice = f"{notice} Spotify credentials are not set, so extra playlist candidates were not searched."
+        except (CyaniteError, ValueError) as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        return go(f"/tracks/{track_id}", notice)
+
+    @app.post("/tracks/{track_id}/playlists/{playlist_id}/select")
+    def select_playlist(
+        track_id: int,
+        playlist_id: int,
+        selected: str = Form("yes"),
+        session: Session = Depends(session_dep),
+    ):
+        try:
+            notice = ops.set_playlist_selected(session, playlist_id, selected == "yes")
+        except ValueError as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        return go(f"/tracks/{track_id}", notice)
+
+    @app.post("/tracks/{track_id}/playlists/{playlist_id}/contact")
+    def find_contact(track_id: int, playlist_id: int, session: Session = Depends(session_dep)):
+        try:
+            notice = ops.search_playlist_contact(session, playlist_id)
+        except ValueError as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        return go(f"/tracks/{track_id}", notice)
+
+    @app.post("/tracks/{track_id}/playlists/{playlist_id}/confirm")
+    def confirm_contact(
+        track_id: int,
+        playlist_id: int,
+        address: str = Form(""),
+        kind: str = Form("email"),
+        fee: str = Form("unknown"),
+        curator_name: str = Form(""),
+        session: Session = Depends(session_dep),
+    ):
+        try:
+            notice = ops.confirm_playlist_contact(
+                session,
+                playlist_id,
+                address=address,
+                kind=kind,
+                fee=fee,
+                curator_name=curator_name,
+            )
+        except ValueError as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        return go(f"/tracks/{track_id}", notice)
+
+    @app.post("/tracks/{track_id}/launch")
+    def launch_campaign(
+        track_id: int,
+        name: str = Form(""),
+        target_date: str = Form(""),
+        baseline_listens: str = Form(""),
+        tracked_spend_cents: str = Form("0"),
+        session: Session = Depends(session_dep),
+    ):
+        try:
+            campaign = ops.launch_selected_campaign(
                 session,
                 track_id,
-                client_from_env(),
-                library_track_id=library_track_id,
+                name=name,
+                target_date=parse_date(target_date),
+                baseline_listens=parse_optional_int(baseline_listens),
+                tracked_spend_cents=parse_optional_int(tracked_spend_cents) or 0,
             )
-        except (CyaniteError, ValueError) as exc:
+        except ValueError as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        session.flush()
+        return go(f"/discovery?campaign={campaign.id}", "Campaign opened for the selected playlists.")
+
+    @app.post("/tracks/{track_id}/spotify")
+    def spotify_refresh(track_id: int, session: Session = Depends(session_dep)):
+        try:
+            notice = ops.refresh_spotify_track(session, track_id, spotify_client_from_env(), date.today())
+        except (SpotifyError, ValueError) as exc:
             return go(f"/tracks/{track_id}", str(exc))
         return go(f"/tracks/{track_id}", notice)
 

@@ -35,10 +35,12 @@ Set `CONNIE_OLLAMA_MODEL` only after checking this Mac’s chip and memory. With
 
 Cyanite can suggest similar songs and playlist fits. Create an integration at [app.cyanite.ai/integrations](https://app.cyanite.ai/integrations), put the access token in `.env` as `CYANITE_ACCESS_TOKEN`, and upload the master with its Spotify track id as the external id. On the track page, Connie asks Cyanite and files the results as pending comparisons and unsendsable playlist leads. A playlist whose description offers guaranteed or artificial plays is marked illegitimate.
 
+Spotify’s Web API supplies artwork and can try a known playlist lineup. It does not supply stream counts. Put `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in `.env`. Listening figures and momentum still come from a Spotify for Artists CSV import.
+
 ## Screens
 
-- **Roster** — artist notes, the Super Evil voice guide, and approved comparisons. A listener-facing comparison needs a sourced following figure before it can justify a pitch.
-- **Track** — lifetime listens, the last 28 days, the pace required to reach one million, placements, and the next action.
+- **Promotions** — one card per Spotify campaign, with lifetime listens, 28-day pace against the required pace, confirmed playlists, and pitches waiting on a reply. Artist notes and the voice guide stay on the same page.
+- **Track** — the promotion room: momentum, the playlists it is on, pitches and replies, Cyanite targets, and a Spotify artwork refresh.
 - **Discovery** — goal playlists and imported leads, with the match, source, check date, route, and rank reason. Stale, blocked, unknown, form-only, and illegitimate routes stay visible and out of the queue.
 - **Outreach** — one draft per playlist, policy approval, pause, simulated sends, replies, and roster-wide opt-out.
 - **Reporting** — confirm an add before any stream number exists, import a CSV, and export one artist’s report.

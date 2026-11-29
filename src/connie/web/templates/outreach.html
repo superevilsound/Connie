@@ -38,8 +38,20 @@
     </article>
 
     <article class="panel">
+      <h2>Open outreach</h2>
+      <p class="meta">A playlist leaves this list once the song is on it. Declined, opt-out, and guaranteed-play replies stay closed.</p>
+      {% for lead in campaign.leads if lead.status in ["queued", "sent", "replied"] %}
+        <section class="lead">
+          <h3>{{ lead.playlist.name }} <span class="tag">{{ lead.status }}</span></h3>
+          <p>{{ lead.rank_reason }}</p>
+        </section>
+      {% else %}
+        <p class="empty">No pitch is waiting, sent, or replied.</p>
+      {% endfor %}
+    </article>
+    <article class="panel">
       <h2>Leads</h2>
-      {% for lead in campaign.leads %}
+      {% for lead in campaign.leads if lead.status not in ["placed", "queued", "sent", "replied"] %}
         <section class="lead">
           <h3>{{ lead.playlist.name }} <span class="tag">{{ lead.status }}</span></h3>
           <p>{{ lead.rank_reason }}</p>
@@ -51,6 +63,17 @@
         </section>
       {% else %}
         <p class="empty">Rank the campaign before writing.</p>
+      {% endfor %}
+    </article>
+    <article class="panel">
+      <h2>Placed</h2>
+      {% for lead in campaign.leads if lead.status == "placed" %}
+        <section class="lead">
+          <h3>{{ lead.playlist.name }} <span class="tag">placed</span></h3>
+          <p>The song is on this playlist, so the outreach is closed.</p>
+        </section>
+      {% else %}
+        <p class="empty">No successful add is closed yet.</p>
       {% endfor %}
     </article>
 

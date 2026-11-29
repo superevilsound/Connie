@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from connie.db.models import Job, Message, Pitch, Policy, SendAttempt, Suppression, utcnow
 from connie.mail.simulator import MailTransport, TransportResult
-from connie.services.operations import current_policy, destination_for_lead, sends_on_day
+from connie.services.operations import _latest_route, current_policy, destination_for_lead, sends_on_day
 
 LEASE = timedelta(seconds=60)
 
@@ -158,6 +158,9 @@ def _preflight(session: Session, attempt: SendAttempt, now: datetime) -> str:
     facts = pitch.facts or {}
     if facts.get("legitimacy") != "legitimate" or facts.get("route_status") != "confirmed":
         return "blocked route"
+    route = _latest_route(session, pitch.lead.playlist_id)
+    if route is not None and route.fee == "paid" and policy.paid_ceiling_cents <= 0:
+        return "paid submission blocked"
     if sends_on_day(session, now) >= policy.daily_cap:
         return "deferred"
     return ""

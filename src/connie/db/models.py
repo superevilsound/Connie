@@ -67,6 +67,9 @@ class Track(Base):
     is_focus: Mapped[bool] = mapped_column(Boolean, default=False)
     isrc: Mapped[str] = mapped_column(String(32), default="")
     direct_link: Mapped[str] = mapped_column(Text, default="")
+    artwork_url: Mapped[str] = mapped_column(Text, default="")
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    analysis_notice: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     release: Mapped[Release] = relationship(back_populates="tracks")
@@ -179,6 +182,12 @@ class Playlist(Base):
     illegitimate_reason: Mapped[str] = mapped_column(Text, default="")
     matching_tracks: Mapped[str] = mapped_column(Text, default="")
     is_goal: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(String(40), default="manual")
+    follower_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    listener_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)
+    unverified: Mapped[bool] = mapped_column(Boolean, default=False)
+    contact_candidates: Mapped[list] = mapped_column(JSON, default=list)
 
     routes: Mapped[list[SubmissionRoute]] = relationship(back_populates="playlist")
 
@@ -194,6 +203,8 @@ class SubmissionRoute(Base):
     instructions: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(40), default="unknown")
     # confirmed | stale | blocked | unknown | illegitimate
+    fee: Mapped[str] = mapped_column(String(20), default="unknown")
+    # none | paid | unknown
     checked_at: Mapped[datetime | None] = mapped_column(Date, nullable=True)
 
     playlist: Mapped[Playlist] = relationship(back_populates="routes")
@@ -351,6 +362,8 @@ class Placement(Base):
     first_known: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     last_known: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     trusted: Mapped[bool] = mapped_column(Boolean, default=True)
+    lineup_status: Mapped[str] = mapped_column(String(40), default="unchecked")
+    # unchecked | confirmed | not_readable | absent
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

@@ -120,7 +120,7 @@
               {{ lead.rank_reason }}
               {% if lead.playlist.matching_tracks %}<span class="meta">Matches {{ lead.playlist.matching_tracks }}</span>{% endif %}
             </td>
-            <td>{{ lead.playlist.legitimacy }}</td>
+            <td {% if lead.playlist.legitimacy == 'illegitimate' %}class="bad"{% endif %}>{{ lead.playlist.legitimacy }}</td>
             <td>{{ lead.rank_score }}</td>
             <td>{{ lead.status }}</td>
           </tr>
@@ -133,7 +133,7 @@
                 <span class="meta">{{ playlist.source_url }}</span>
               </td>
               <td>{{ playlist.matching_tracks or "Not ranked yet" }}</td>
-              <td>{{ playlist.legitimacy }}</td>
+              <td {% if playlist.legitimacy == 'illegitimate' %}class="bad"{% endif %}>{{ playlist.legitimacy }}</td>
               <td>—</td>
               <td>unranked</td>
             </tr>

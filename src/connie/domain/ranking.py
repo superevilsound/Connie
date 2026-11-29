@@ -36,6 +36,8 @@ class RankInput:
     following_source: str = ""
     following_figure: int | None = None
     stale: bool = False
+    fee: str = ""
+    paid_allowed: bool = True
 
 
 @dataclass
@@ -61,6 +63,8 @@ def score_lead(item: RankInput, weights: Weights) -> RankResult:
             blocked.append("evidence is stale")
     if not item.comparison_approved or not item.following_known:
         blocked.append("no approved comparison with a credible following")
+    if item.fee == "paid" and not item.paid_allowed:
+        blocked.append("paid submission is above the ceiling")
 
     score = (
         item.fit * weights.fit
