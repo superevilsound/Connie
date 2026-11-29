@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from datetime import date
 from urllib.parse import quote
 
@@ -10,6 +12,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from connie.config import database_url
+from connie.discovery.cyanite import CyaniteError, client_from_env, webhook_signature_matches
 from pathlib import Path
 
 from connie.db.models import Artist, Campaign, Playlist
@@ -50,6 +53,23 @@ def create_app(url: str | None = None) -> FastAPI:
     def go(path: str, notice: str) -> RedirectResponse:
         joiner = "&" if "?" in path else "?"
         return RedirectResponse(f"{path}{joiner}notice={quote(notice)}", status_code=303)
+
+    @app.post("/webhooks/cyanite")
+    async def cyanite_webhook(request: Request):
+        body = await request.body()
+        try:
+            event = json.loads(body.decode() or "{}")
+        except json.JSONDecodeError:
+            return Response(status_code=422)
+        if not isinstance(event, dict):
+            return Response(status_code=422)
+        if event.get("type") == "TEST":
+            return Response(status_code=200)
+        secret = os.environ.get("CYANITE_WEBHOOK_SECRET", "")
+        signature = request.headers.get("signature", "")
+        if not webhook_signature_matches(secret, signature, body):
+            return Response(status_code=400)
+        return Response(status_code=200)
 
     @app.get("/", response_class=HTMLResponse)
     def roster(request: Request, notice: str = "", session: Session = Depends(session_dep)):
@@ -156,6 +176,23 @@ def create_app(url: str | None = None) -> FastAPI:
             "track.html",
             {"notice": notice, "today": date.today(), **board},
         )
+
+    @app.post("/tracks/{track_id}/cyanite")
+    def cyanite_matches(
+        track_id: int,
+        library_track_id: str = Form(""),
+        session: Session = Depends(session_dep),
+    ):
+        try:
+            notice = ops.import_cyanite_matches(
+                session,
+                track_id,
+                client_from_env(),
+                library_track_id=library_track_id,
+            )
+        except (CyaniteError, ValueError) as exc:
+            return go(f"/tracks/{track_id}", str(exc))
+        return go(f"/tracks/{track_id}", notice)
 
     @app.post("/tracks/{track_id}/campaigns")
     def start_campaign(

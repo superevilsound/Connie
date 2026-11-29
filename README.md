@@ -33,6 +33,8 @@ The Outreach screen can also run the simulator. Live sending stays off until a l
 
 Set `CONNIE_OLLAMA_MODEL` only after checking this Mac’s chip and memory. Without it, Connie drafts from the approved voice guide and the verified facts for that playlist.
 
+Cyanite can suggest similar songs and playlist fits. Create an integration at [app.cyanite.ai/integrations](https://app.cyanite.ai/integrations), put the access token in `.env` as `CYANITE_ACCESS_TOKEN`, and upload the master with its Spotify track id as the external id. On the track page, Connie asks Cyanite and files the results as pending comparisons and unsendsable playlist leads. A playlist whose description offers guaranteed or artificial plays is marked illegitimate.
+
 ## Screens
 
 - **Roster** — artist notes, the Super Evil voice guide, and approved comparisons. A listener-facing comparison needs a sourced following figure before it can justify a pitch.

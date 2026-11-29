@@ -41,6 +41,14 @@
     </ul>
   </article>
   <article class="panel">
+    <h2>Cyanite</h2>
+    <p>Find similar Spotify songs and playlist fits from the analyzed master. Matches stay pending, and nothing is pitched until you source the audience and confirm a real submission route.</p>
+    <form method="post" action="/tracks/{{ track.id }}/cyanite" class="stack">
+      <label>Cyanite library track id <input name="library_track_id" placeholder="Leave blank to look up the Spotify id" /></label>
+      <button type="submit">Find similar songs and playlists</button>
+    </form>
+  </article>
+  <article class="panel">
     <h2>Open a campaign</h2>
     <form method="post" action="/tracks/{{ track.id }}/campaigns" class="stack">
       <label>Name <input name="name" value="{{ artist.name }} focus" /></label>

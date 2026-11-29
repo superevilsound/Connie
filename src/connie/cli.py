@@ -7,7 +7,7 @@ import uvicorn
 from alembic import command
 from alembic.config import Config
 
-from connie.config import bind_host, bind_port, database_url, project_root
+from connie.config import bind_host, bind_port, database_url, load_env_file, project_root
 from connie.db.session import create_schema, make_engine, make_session_factory, session_scope
 from connie.mail.simulator import SimulatedMailbox
 from connie.services.operations import seed_pilot
@@ -24,6 +24,7 @@ def init_db() -> None:
 
 
 def main() -> None:
+    load_env_file()
     parser = argparse.ArgumentParser(prog="connie", description="Local Super Evil promotion desk")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init-db", help="Create the local SQLite database")

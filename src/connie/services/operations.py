@@ -35,7 +35,8 @@ from connie.db.models import (
     utcnow,
 )
 from connie.domain.calendar import add_business_days, as_ny_date, next_business_morning
-from connie.domain.legitimacy import classify_reply, source_is_untrusted
+from connie.discovery.cyanite import CyaniteClient, CyaniteMatches
+from connie.domain.legitimacy import classify_reply, looks_illegitimate, source_is_untrusted
 from connie.domain.metrics import (
     PaceReport,
     cost_per_thousand,
@@ -1060,6 +1061,139 @@ def sends_on_day(session: Session, moment: datetime) -> int:
 
 def defer_until(moment: datetime) -> datetime:
     return next_business_morning(moment)
+
+
+def _spotify_id(session: Session, track: Track) -> str:
+    row = session.scalar(
+        select(PlatformId).where(PlatformId.track_id == track.id, PlatformId.platform == "spotify")
+    )
+    if row and row.external_id:
+        return row.external_id
+    marker = "/track/"
+    if marker in (track.direct_link or ""):
+        return track.direct_link.split(marker, 1)[1].split("?")[0].split("/")[0]
+    return ""
+
+
+def _remember_cyanite_id(session: Session, track_id: int, library_id: str) -> None:
+    row = session.scalar(
+        select(PlatformId).where(PlatformId.track_id == track_id, PlatformId.platform == "cyanite")
+    )
+    if row is None:
+        session.add(PlatformId(track_id=track_id, platform="cyanite", external_id=library_id))
+        return
+    row.external_id = library_id
+
+
+def _split_cyanite_title(title: str) -> tuple[str, str]:
+    if " - " in title:
+        artist, song = title.split(" - ", 1)
+        return artist.strip(), song.strip()
+    return "", title.strip()
+
+
+def _playlist_canonical_id(fit_id: str, url: str) -> str:
+    marker = "/playlist/"
+    if marker in url:
+        return url.split(marker, 1)[1].split("?")[0].split("/")[0]
+    return fit_id
+
+
+def import_cyanite_matches(session: Session, track_id: int, client: CyaniteClient, *, library_track_id: str = "") -> str:
+    track = session.get(Track, track_id)
+    if track is None:
+        raise ValueError("Track not found.")
+    spotify_id = _spotify_id(session, track)
+    if not spotify_id:
+        raise ValueError("This track needs a Spotify track id before Cyanite can search.")
+    stored = session.scalar(
+        select(PlatformId).where(PlatformId.track_id == track.id, PlatformId.platform == "cyanite")
+    )
+    library_id = library_track_id.strip() or (stored.external_id if stored else "")
+    matches: CyaniteMatches = client.matches_for_spotify_track(spotify_id, library_track_id=library_id)
+    _remember_cyanite_id(session, track.id, matches.library_track_id)
+    songs = _store_cyanite_songs(session, track, matches)
+    playlists = _store_cyanite_playlists(session, track, matches)
+    campaign = session.scalar(
+        select(Campaign).where(Campaign.track_id == track.id, Campaign.platform == "spotify").order_by(Campaign.id.desc())
+    )
+    if campaign is not None:
+        rank_campaign(session, campaign.id)
+    audit(session, "cyanite_import", "track", str(track.id), f"{songs} songs, {playlists} playlists")
+    notice = (
+        f"Cyanite returned {songs} similar songs and {playlists} playlists. "
+        "Songs stay pending until a following is sourced. Playlists stay unsendsable until a route is confirmed."
+    )
+    if matches.notice:
+        notice = f"{notice} {matches.notice}"
+    return notice
+
+
+def _store_cyanite_songs(session: Session, track: Track, matches: CyaniteMatches) -> int:
+    added = 0
+    for song in matches.songs:
+        link = f"https://open.spotify.com/track/{song.spotify_id}"
+        existing = session.scalar(
+            select(Comparison).where(Comparison.track_id == track.id, Comparison.link == link)
+        )
+        if existing is not None:
+            continue
+        artist_name, song_title = _split_cyanite_title(song.title)
+        score = song.score
+        fit = round(score * 100, 1) if score is not None and score <= 1 else score
+        evidence = f"Cyanite similarity for {track.title}."
+        if score is not None:
+            evidence = f"Cyanite similarity score {score:g} for {track.title}."
+        add_comparison(
+            session,
+            track_id=track.id,
+            kind="listener_facing",
+            reference_artist=artist_name,
+            reference_track=song_title,
+            link=link,
+            following_source="",
+            following_figure=None,
+            following_as_of=None,
+            evidence=evidence,
+            playlists_note="Found by Cyanite. Confirm the audience before using this in a pitch.",
+            approved_by="",
+            fit_score=fit,
+        )
+        added += 1
+    return added
+
+
+def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMatches) -> int:
+    added = 0
+    for fit in matches.playlists:
+        text = f"{fit.name}\n{fit.description}"
+        illegitimate = looks_illegitimate(text)
+        canonical = _playlist_canonical_id(fit.playlist_id, fit.url)
+        existing = session.scalar(
+            select(Playlist).where(Playlist.platform == "spotify", Playlist.canonical_id == canonical)
+        )
+        if existing is not None:
+            if illegitimate:
+                existing.legitimacy = "illegitimate"
+                existing.illegitimate_reason = "Cyanite description offers artificial or guaranteed plays."
+            continue
+        add_playlist(
+            session,
+            platform="spotify",
+            canonical_id=canonical,
+            name=fit.name,
+            source_url=fit.url,
+            checked_at=datetime.now(timezone.utc).date(),
+            legitimacy="illegitimate" if illegitimate else "unknown",
+            illegitimate_reason="Cyanite description offers artificial or guaranteed plays." if illegitimate else "",
+            matching_tracks=track.title,
+            activity_note=fit.description,
+            route_status="illegitimate" if illegitimate else "unknown",
+            route_kind="manual",
+            route_instructions="Cyanite suggestion. Confirm the curator and the submission route before pitching.",
+        )
+        added += 1
+    return added
 
 
 def campaign_list(session: Session) -> list[Campaign]:
