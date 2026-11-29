@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ track.title }}{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>{{ artist.name }} — {{ track.title }}</h1>
+    <p>{{ release.title }} · {{ platform }} · goal {{ report.target }} real listens</p>
+  </section>
+  <section class="stats">
+    <article>
+      <h2>Lifetime</h2>
+      <p class="figure">{{ report.lifetime | pretty }}</p>
+      <p class="meta">As of {{ report.as_of | pretty }} · {{ report.status }}</p>
+    </article>
+    <article>
+      <h2>28-day pace</h2>
+      <p class="figure">{{ report.pace_28 | pretty }}</p>
+      <p class="meta">Listens per day across the last 28 complete days</p>
+    </article>
+    <article>
+      <h2>Required pace</h2>
+      <p class="figure">{{ report.required_daily | pretty }}</p>
+      <p class="meta">{% if report.shortfall is not none %}Shortfall {{ report.shortfall }}{% else %}Listens per day still needed{% endif %}</p>
+    </article>
+    <article>
+      <h2>Confirmed adds</h2>
+      <p class="figure">{{ confirmed_adds }}</p>
+      <p class="meta">Trusted placements only</p>
+    </article>
+  </section>
+  <article class="panel">
+    <h2>Next action</h2>
+    <p>{{ report.review }}</p>
+    {% if baseline is not none %}<p class="meta">Pre-campaign baseline {{ baseline }}</p>{% endif %}
+    <h3>Placements</h3>
+    <ul class="plain">
+      {% for placement in placements %}
+        <li>{{ placement.evidence_type }} · {{ placement.first_known | pretty }} to {{ placement.last_known | pretty }}</li>
+      {% else %}
+        <li>No confirmed add yet. A placement can be recorded before any listen figure arrives.</li>
+      {% endfor %}
+    </ul>
+  </article>
+  <article class="panel">
+    <h2>Open a campaign</h2>
+    <form method="post" action="/tracks/{{ track.id }}/campaigns" class="stack">
+      <label>Name <input name="name" value="{{ artist.name }} focus" /></label>
+      <label>Platform
+        <select name="platform">
+          <option value="spotify">Spotify</option>
+          <option value="apple_music">Apple Music</option>
+          <option value="youtube_music">YouTube Music</option>
+          <option value="amazon_music">Amazon Music</option>
+          <option value="deezer">Deezer</option>
+          <option value="tidal">Tidal</option>
+          <option value="soundcloud">SoundCloud</option>
+        </select>
+      </label>
+      <label>Target date <input type="date" name="target_date" /></label>
+      <label>Baseline listens <input name="baseline_listens" inputmode="numeric" /></label>
+      <label>Tracked spend, cents <input name="tracked_spend_cents" value="0" /></label>
+      <button type="submit">Start campaign</button>
+    </form>
+  </article>
+{% endblock %}

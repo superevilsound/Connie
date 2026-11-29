@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Reporting{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Reporting</h1>
+    <p>Real listens only. Bot plays and guaranteed-play offers stay out of the total.</p>
+  </section>
+  {% if campaigns %}
+    <form method="get" class="inline">
+      <label>Campaign
+        <select name="campaign" onchange="this.form.submit()">
+          {% for item in campaigns %}
+            <option value="{{ item.id }}" {% if campaign and item.id == campaign.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </form>
+  {% endif %}
+  {% if board %}
+    <section class="stats">
+      <article>
+        <h2>Target</h2>
+        <p class="figure">{{ board.report.target }}</p>
+      </article>
+      <article>
+        <h2>Lifetime</h2>
+        <p class="figure">{{ board.report.lifetime | pretty }}</p>
+        <p class="meta">Freshness {{ board.report.as_of | pretty }}</p>
+      </article>
+      <article>
+        <h2>28-day pace</h2>
+        <p class="figure">{{ board.report.pace_28 | pretty }}</p>
+      </article>
+      <article>
+        <h2>Required pace</h2>
+        <p class="figure">{{ board.report.required_daily | pretty }}</p>
+        <p class="meta">{{ board.report.status }}</p>
+      </article>
+      <article>
+        <h2>Sample</h2>
+        <p class="figure">{{ board.report.sample_size }}</p>
+        <p class="meta">Coverage {{ board.report.coverage | pretty }}</p>
+      </article>
+      <article>
+        <h2>Per 10 pitches</h2>
+        <p class="figure">{{ board.report.streams_per_10 | pretty }}</p>
+      </article>
+    </section>
+    <article class="panel">
+      <h2>Is the work working?</h2>
+      <p>{{ board.report.review }}</p>
+      <p><a href="/reporting/export/{{ board.artist.id }}">Export {{ board.artist.name }} only</a></p>
+    </article>
+    <article class="panel">
+      <h2>Confirm an add</h2>
+      <form method="post" action="/reporting/placements" class="stack">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <label>Playlist
+          <select name="playlist_id" required>
+            {% for playlist in playlists %}
+              <option value="{{ playlist.id }}">{{ playlist.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Evidence
+          <select name="evidence_type">
+            <option value="curator_confirmation">Curator confirmation</option>
+            <option value="verified_lineup">Verified lineup</option>
+            <option value="platform_report">Platform report</option>
+          </select>
+        </label>
+        <label>Note <textarea name="evidence_note"></textarea></label>
+        <label>First known <input type="date" name="first_known" /></label>
+        <label>Last known <input type="date" name="last_known" /></label>
+        <button type="submit">Record placement</button>
+      </form>
+    </article>
+  {% endif %}
+  <article class="panel">
+    <h2>Import a platform CSV</h2>
+    <p class="meta">Columns: platform, track_key, playlist_key, metric, value, interval_start, interval_end, as_of, source, trusted. A blank value stays unknown.</p>
+    <form method="post" action="/reporting/import" enctype="multipart/form-data" class="stack">
+      {% if campaign %}<input type="hidden" name="campaign" value="{{ campaign.id }}" />{% endif %}
+      <label>CSV <input type="file" name="upload" accept=".csv,text/csv" required /></label>
+      <button type="submit">Import</button>
+    </form>
+  </article>
+{% endblock %}

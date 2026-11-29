@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Outreach{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Outreach</h1>
+    <p>Each note is written for one playlist. The simulator never leaves this machine.</p>
+  </section>
+  {% if campaigns %}
+    <form method="get" class="inline">
+      <label>Campaign
+        <select name="campaign" onchange="this.form.submit()">
+          {% for item in campaigns %}
+            <option value="{{ item.id }}" {% if campaign and item.id == campaign.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </form>
+  {% endif %}
+  {% if campaign %}
+    <article class="panel">
+      <h2>Policy</h2>
+      <p class="meta">{% if campaign.paused %}Paused{% else %}Running{% endif %}{% if voice %} · voice v{{ voice.version }}{% else %} · no voice guide yet{% endif %}</p>
+      <form method="post" action="/outreach/policy" class="stack">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <label>Sender <input name="sender" value="{{ policy.sender if policy else '' }}" placeholder="name@superevil.example" required /></label>
+        <label>Daily cap, whole label <input name="daily_cap" value="{{ policy.daily_cap if policy else 5 }}" /></label>
+        <label>Follow-up after business days <input name="followup_business_days" value="{{ policy.followup_business_days if policy else 7 }}" /></label>
+        <label>Paid-submission ceiling, cents <input name="paid_ceiling_cents" value="{{ policy.paid_ceiling_cents if policy else 0 }}" /></label>
+        <label>Curator cooldown, days <input name="cooldown_days" value="{{ policy.cooldown_days if policy else 30 }}" /></label>
+        <label>Approved by <input name="approved_by" value="operator" /></label>
+        <button type="submit">Approve policy</button>
+      </form>
+      <form method="post" action="/outreach/pause" class="inline">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <input type="hidden" name="paused" value="{{ 'no' if campaign.paused else 'yes' }}" />
+        <button type="submit">{{ 'Resume' if campaign.paused else 'Pause' }}</button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <h2>Leads</h2>
+      {% for lead in campaign.leads %}
+        <section class="lead">
+          <h3>{{ lead.playlist.name }} <span class="tag">{{ lead.status }}</span></h3>
+          <p>{{ lead.rank_reason }}</p>
+          <form method="post" action="/outreach/draft">
+            <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+            <input type="hidden" name="lead_id" value="{{ lead.id }}" />
+            <button type="submit">Write a note</button>
+          </form>
+        </section>
+      {% else %}
+        <p class="empty">Rank the campaign before writing.</p>
+      {% endfor %}
+    </article>
+
+    <article class="panel">
+      <h2>Drafts and sends</h2>
+      {% for pitch in pitches %}
+        <section class="letter">
+          <p class="meta">v{{ pitch.voice_guide_version | pretty }} · {{ pitch.status }}{% if pitch.rejection_reason %} · {{ pitch.rejection_reason }}{% endif %}</p>
+          <h3>{{ pitch.subject }}</h3>
+          <pre>{{ pitch.body }}</pre>
+          {% if pitch.status == 'draft' %}
+            <form method="post" action="/outreach/approve">
+              <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+              <input type="hidden" name="pitch_id" value="{{ pitch.id }}" />
+              <button type="submit">Approve</button>
+            </form>
+          {% elif pitch.status == 'approved' %}
+            <form method="post" action="/outreach/queue">
+              <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+              <input type="hidden" name="pitch_id" value="{{ pitch.id }}" />
+              <button type="submit">Queue simulated send</button>
+            </form>
+          {% endif %}
+          <form method="post" action="/outreach/reply" class="stack">
+            <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+            <input type="hidden" name="pitch_id" value="{{ pitch.id }}" />
+            <label>Reply from <input name="from_addr" /></label>
+            <label>Reply text <textarea name="body"></textarea></label>
+            <button type="submit">File reply</button>
+          </form>
+        </section>
+      {% else %}
+        <p class="empty">No drafts yet.</p>
+      {% endfor %}
+      <form method="post" action="/outreach/run">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <button type="submit">Run simulated sends</button>
+      </form>
+      <h3>Attempts</h3>
+      <ul class="plain">
+        {% for attempt in attempts %}
+          <li>{{ attempt.status }} · {{ attempt.provider_message_id | pretty }} · policy v{{ attempt.policy_version | pretty }}</li>
+        {% else %}
+          <li>No send attempts.</li>
+        {% endfor %}
+      </ul>
+      <h3>Thread</h3>
+      <ul class="plain">
+        {% for message in messages %}
+          <li><strong>{{ message.direction }}</strong> · {{ message.intent }} · {{ message.body }}</li>
+        {% endfor %}
+      </ul>
+    </article>
+  {% endif %}
+  <article class="panel">
+    <h2>Opt out</h2>
+    <form method="post" action="/outreach/opt-out" class="inline">
+      {% if campaign %}<input type="hidden" name="campaign" value="{{ campaign.id }}" />{% endif %}
+      <label>Address <input name="email" type="email" required /></label>
+      <button type="submit">Suppress for the whole roster</button>
+    </form>
+  </article>
+{% endblock %}

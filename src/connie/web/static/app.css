@@ -1,0 +1,179 @@
+:root {
+  color-scheme: dark;
+  --ink: #1a120d;
+  --paper: #f4efe6;
+  --paper-deep: #e7dccb;
+  --rule: #c9b59a;
+  --ember: #c4491d;
+  --moss: #2f5d50;
+  --quiet: #6d5c4d;
+  --shadow: 0 20px 50px rgba(26, 18, 13, 0.18);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(circle at top left, rgba(196, 73, 29, 0.16), transparent 28rem),
+    var(--paper);
+  color: var(--ink);
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  line-height: 1.45;
+}
+
+.mast {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: baseline;
+  padding: 1.25rem 8vw 0.5rem;
+}
+
+.mark {
+  font-family: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+  font-size: 2rem;
+  color: var(--ink);
+  text-decoration: none;
+  letter-spacing: -0.04em;
+}
+
+.mark-note {
+  margin: 0;
+  color: var(--quiet);
+  font-size: 0.85rem;
+}
+
+nav {
+  margin-left: auto;
+  display: flex;
+  gap: 1rem;
+}
+
+nav a {
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+
+nav a:hover { border-bottom-color: var(--ember); }
+
+main {
+  padding: 1rem 8vw 4rem;
+}
+
+.lede h1,
+.panel h2,
+.panel h3 {
+  font-family: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.lede h1 { font-size: 3rem; margin-bottom: 0.2rem; }
+
+.notice {
+  margin: 1rem 8vw 0;
+  padding: 0.75rem 1rem;
+  background: #fff8ee;
+  border-left: 4px solid var(--ember);
+}
+
+.panel,
+.stats article {
+  background: rgba(255, 252, 247, 0.86);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow);
+  padding: 1.25rem;
+  margin: 1rem 0;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.8rem;
+}
+
+.figure {
+  font-family: "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 2.4rem;
+  margin: 0.2rem 0;
+}
+
+.meta, .empty { color: var(--quiet); }
+
+.tag {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.05rem 0.4rem;
+  background: var(--moss);
+  color: white;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.stack, .inline {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.stack { flex-direction: column; align-items: stretch; }
+.inline { flex-wrap: wrap; align-items: end; }
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+input, textarea, select, button {
+  font: inherit;
+  color: var(--ink);
+  background: white;
+  border: 1px solid var(--rule);
+  padding: 0.45rem 0.55rem;
+}
+
+textarea { min-height: 6rem; }
+
+button {
+  background: var(--ink);
+  color: var(--paper);
+  cursor: pointer;
+  width: fit-content;
+}
+
+button:hover { background: var(--ember); }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.6rem 0.4rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+pre {
+  white-space: pre-wrap;
+  font-family: "Iowan Old Style", Palatino, Georgia, serif;
+  background: var(--paper-deep);
+  padding: 1rem;
+}
+
+.plain { padding-left: 1.1rem; }
+
+.track-list { list-style: none; padding: 0; }
+
+.track-list a { color: var(--ember); }
+
+@media (max-width: 720px) {
+  .mast, main, .notice { padding-left: 1rem; padding-right: 1rem; }
+  .lede h1 { font-size: 2.2rem; }
+  nav { margin-left: 0; }
+}

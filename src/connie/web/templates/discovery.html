@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block title %}Discovery{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Discovery</h1>
+    <p>Goal playlists stay visible even when no route is known. Only a confirmed, legitimate route can be pitched.</p>
+  </section>
+  {% if campaigns %}
+    <form method="get" action="/discovery" class="inline">
+      <label>Campaign
+        <select name="campaign" onchange="this.form.submit()">
+          {% for item in campaigns %}
+            <option value="{{ item.id }}" {% if campaign and item.id == campaign.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </form>
+  {% else %}
+    <p class="empty">Open a campaign from a track before ranking.</p>
+  {% endif %}
+
+  <article class="panel">
+    <h2>Add a playlist</h2>
+    <form method="post" action="/discovery/playlists" class="stack">
+      {% if campaign %}<input type="hidden" name="campaign" value="{{ campaign.id }}" />{% endif %}
+      <label>Platform <input name="platform" value="{{ campaign.platform if campaign else 'spotify' }}" /></label>
+      <label>Canonical id <input name="canonical_id" required /></label>
+      <label>Name <input name="name" required /></label>
+      <label>Owner <input name="owner_name" /></label>
+      <label>Source URL <input name="source_url" /></label>
+      <label>Checked <input type="date" name="checked_at" /></label>
+      <label>Activity score <input name="activity_score" value="0" /></label>
+      <label>Matching tracks <input name="matching_tracks" /></label>
+      <label>Legitimacy
+        <select name="legitimacy">
+          <option value="legitimate">Legitimate</option>
+          <option value="unknown">Unknown</option>
+          <option value="suspicious">Suspicious</option>
+          <option value="illegitimate">Illegitimate — bot, farm, or guaranteed plays</option>
+        </select>
+      </label>
+      <label>Why it is illegitimate <input name="illegitimate_reason" /></label>
+      <label>Goal playlist <select name="is_goal"><option value="">No</option><option value="yes">Yes</option></select></label>
+      <label>Route status
+        <select name="route_status">
+          <option value="confirmed">Confirmed</option>
+          <option value="unknown">Unknown</option>
+          <option value="stale">Stale</option>
+          <option value="blocked">Blocked</option>
+          <option value="illegitimate">Illegitimate</option>
+        </select>
+      </label>
+      <label>Route kind
+        <select name="route_kind">
+          <option value="email">Email</option>
+          <option value="form">Form — task, not an automatic send</option>
+          <option value="manual">Manual</option>
+        </select>
+      </label>
+      <label>Route address <input name="route_address" /></label>
+      <label>Curator <input name="curator_name" /></label>
+      <label>Curator email <input name="curator_email" type="email" /></label>
+      <label>Relationship
+        <select name="curator_relationship">
+          <option value="none">New</option>
+          <option value="established">Established</option>
+        </select>
+      </label>
+      <label>Accepts follow-ups <select name="accepts_followups"><option value="">No</option><option value="yes">Yes</option></select></label>
+      <button type="submit">Save playlist</button>
+    </form>
+    <form method="post" action="/discovery/import" enctype="multipart/form-data" class="stack">
+      {% if campaign %}<input type="hidden" name="campaign" value="{{ campaign.id }}" />{% endif %}
+      <label>Import leads CSV <input type="file" name="upload" accept=".csv,text/csv" required /></label>
+      <button type="submit">Import leads</button>
+    </form>
+  </article>
+
+  {% if campaign %}
+    <article class="panel">
+      <h2>Ranking weights</h2>
+      <form method="post" action="/discovery/rules" class="inline">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <label>Fit <input name="fit_weight" value="{{ rule.fit_weight }}" /></label>
+        <label>Activity <input name="activity_weight" value="{{ rule.activity_weight }}" /></label>
+        <label>Relationship <input name="relationship_weight" value="{{ rule.relationship_weight }}" /></label>
+        <label>New-curator share <input name="exploration_share" value="{{ rule.exploration_share }}" /></label>
+        <button type="submit">Save weights</button>
+      </form>
+      <form method="post" action="/discovery/rank">
+        <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+        <button type="submit">Rank this campaign</button>
+      </form>
+    </article>
+  {% endif %}
+
+  <article class="panel">
+    <h2>Leads</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Playlist</th>
+          <th>Evidence</th>
+          <th>Route</th>
+          <th>Score</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lead in leads %}
+          <tr>
+            <td>
+              {{ lead.playlist.name }}
+              {% if lead.playlist.is_goal %}<span class="tag">Goal</span>{% endif %}
+              {% if lead.exploration %}<span class="tag">New curator</span>{% endif %}
+              <span class="meta">{{ lead.playlist.source_url }}</span>
+              <span class="meta">Checked {{ lead.playlist.checked_at | pretty }}</span>
+            </td>
+            <td>
+              {{ lead.rank_reason }}
+              {% if lead.playlist.matching_tracks %}<span class="meta">Matches {{ lead.playlist.matching_tracks }}</span>{% endif %}
+            </td>
+            <td>{{ lead.playlist.legitimacy }}</td>
+            <td>{{ lead.rank_score }}</td>
+            <td>{{ lead.status }}</td>
+          </tr>
+        {% else %}
+          {% for playlist in playlists %}
+            <tr>
+              <td>
+                {{ playlist.name }}
+                {% if playlist.is_goal %}<span class="tag">Goal</span>{% endif %}
+                <span class="meta">{{ playlist.source_url }}</span>
+              </td>
+              <td>{{ playlist.matching_tracks or "Not ranked yet" }}</td>
+              <td>{{ playlist.legitimacy }}</td>
+              <td>—</td>
+              <td>unranked</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5">No playlists on this platform yet.</td></tr>
+          {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </article>
+{% endblock %}

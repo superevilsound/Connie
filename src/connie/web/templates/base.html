@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Connie{% endblock %} · Super Evil</title>
+    <link rel="stylesheet" href="/static/app.css" />
+    <script src="/static/htmx.min.js" defer></script>
+  </head>
+  <body hx-boost="true">
+    <header class="mast">
+      <a class="mark" href="/">Connie</a>
+      <p class="mark-note">Super Evil · local desk · live sending off</p>
+      <nav>
+        <a href="/">Roster</a>
+        <a href="/discovery">Discovery</a>
+        <a href="/outreach">Outreach</a>
+        <a href="/reporting">Reporting</a>
+      </nav>
+    </header>
+    {% if notice %}
+      <p class="notice">{{ notice }}</p>
+    {% endif %}
+    <main>
+      {% block body %}{% endblock %}
+    </main>
+  </body>
+</html>
