@@ -66,8 +66,10 @@ def create_app(url: str | None = None) -> FastAPI:
         joiner = "&" if "?" in path else "?"
         return RedirectResponse(f"{path}{joiner}notice={quote(notice)}", status_code=303)
 
-    def playlist_home(track_id: int, notice: str, session: Session) -> RedirectResponse:
+    def playlist_home(track_id: int, notice: str, session: Session, playlist_id: int | None = None) -> RedirectResponse:
         campaign = ops.open_campaign(session, track_id, "spotify")
+        if campaign is not None and playlist_id is not None:
+            return go(f"/campaigns/{campaign.id}/playlists/{playlist_id}", notice)
         if campaign is not None:
             return go(f"/campaigns/{campaign.id}/playlists", notice)
         return go(f"/tracks/{track_id}", notice)
@@ -109,6 +111,12 @@ def create_app(url: str | None = None) -> FastAPI:
         session: Session = Depends(session_dep),
     ):
         chosen_status = status if status in {"active", "paused", "archived"} else "active"
+        if os.getenv("CYANITE_ACCESS_TOKEN") and ops.cyanite_sync_due(session):
+            try:
+                synced = ops.sync_cyanite_library(session, client_from_env())
+                notice = f"{synced} {notice}".strip()
+            except CyaniteError:
+                pass
         artists = ops.load_roster(session)
         for artist in artists:
             for release in artist.releases:
@@ -350,8 +358,8 @@ def create_app(url: str | None = None) -> FastAPI:
         try:
             notice = ops.search_playlist_contact(session, playlist_id)
         except ValueError as exc:
-            return playlist_home(track_id, str(exc), session)
-        return playlist_home(track_id, notice, session)
+            return playlist_home(track_id, str(exc), session, playlist_id)
+        return playlist_home(track_id, notice, session, playlist_id)
 
     @app.post("/tracks/{track_id}/playlists/{playlist_id}/confirm")
     def confirm_contact(
@@ -373,8 +381,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 curator_name=curator_name,
             )
         except ValueError as exc:
-            return playlist_home(track_id, str(exc), session)
-        return playlist_home(track_id, notice, session)
+            return playlist_home(track_id, str(exc), session, playlist_id)
+        return playlist_home(track_id, notice, session, playlist_id)
 
     @app.post("/tracks/{track_id}/launch")
     def launch_campaign(
@@ -489,7 +497,7 @@ def create_app(url: str | None = None) -> FastAPI:
         campaign_id: int,
         request: Request,
         notice: str = "",
-        sort: str = "followers",
+        sort: str = "overlap",
         source: str = "",
         legitimacy: str = "",
         fee: str = "",
@@ -504,7 +512,7 @@ def create_app(url: str | None = None) -> FastAPI:
         targets = ops.identified_playlists(
             session,
             board["track"],
-            sort=sort if sort in {"followers", "listeners", "activity", "contact"} else "followers",
+            sort=sort if sort in {"overlap", "followers", "listeners", "activity", "contact"} else "overlap",
             source="cyanite",
             legitimacy=legitimacy,
             fee=fee,
@@ -528,6 +536,42 @@ def create_app(url: str | None = None) -> FastAPI:
                 "playlist_legitimacy": legitimacy,
                 "playlist_fee": fee,
                 "playlist_contact": contact,
+                **board,
+                "campaign": campaign,
+            },
+        )
+
+    @app.get("/campaigns/{campaign_id}/playlists/{playlist_id}", response_class=HTMLResponse)
+    def campaign_playlist(campaign_id: int, playlist_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        campaign = session.get(Campaign, campaign_id)
+        if campaign is None:
+            return go("/", "Campaign not found.")
+        notice, watching = _placement_watch(session, campaign, notice)
+        board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        rows = ops.identified_playlists(session, board["track"], source="cyanite")
+        row = next((item for item in rows if item["playlist"].id == playlist_id), None)
+        if row is None:
+            return go(f"/campaigns/{campaign_id}/playlists", "This playlist is outside this song’s Cyanite results.")
+        lead = next((item for item in campaign.leads if item.playlist_id == playlist_id), None)
+        row["selected"] = bool(lead and lead.selected)
+        row["submitted"] = lead and session.get(ManualSubmission, lead.id)
+        status = ""
+        for item, label, _age in submissions.timeline(session, campaign):
+            if item.lead.playlist_id == playlist_id:
+                status = label
+        shared = ops.shared_curator_playlists(session, row["playlist"])
+        owner_id = row["playlist"].owner_id
+        return TEMPLATES.TemplateResponse(
+            request,
+            "campaign_playlist.html",
+            {
+                "notice": notice,
+                "tab": "playlists",
+                "placement_watch": watching,
+                "row": row,
+                "submission_status": status,
+                "shared_owner": [item for item in shared if owner_id and item.owner_id == owner_id],
+                "shared_address": [item for item in shared if not owner_id or item.owner_id != owner_id],
                 **board,
                 "campaign": campaign,
             },
@@ -559,14 +603,18 @@ def create_app(url: str | None = None) -> FastAPI:
         try:
             if action == "refresh":
                 data = submissions.refresh(session, playlist)
+                ops.note_overlap(session, campaign.track, playlist, data)
+                ops.remember_spotify_owner(session, playlist)
                 lead = next((row for row in campaign.leads if row.playlist_id == playlist.id and row.selected), None)
                 item = session.get(ManualSubmission, lead.id) if lead is not None else None
+                detail = f"/campaigns/{campaign_id}/playlists/{playlist_id}"
                 if item is not None and submissions.check(session, item, data):
-                    return go(path, f"Placement confirmed for {playlist.name}.")
-                return go(path, "Playlist analytics refreshed.")
+                    return go(detail, f"Placement confirmed for {playlist.name}.")
+                return go(detail, "Playlist analytics refreshed.")
             if action == "submitted":
                 ops.set_playlist_selected(session, campaign.id, playlist.id, True)
                 submissions.record(session, campaign, playlist)
+                return go(f"/campaigns/{campaign_id}/playlists/{playlist_id}", "Submission recorded.")
             elif action in {"reply", "followup"}:
                 lead = ops.campaign_playlist(session, campaign.id, playlist.id)
                 item = session.get(ManualSubmission, lead.id)

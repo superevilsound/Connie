@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -195,6 +195,7 @@ def add_playlist(
     canonical_id: str,
     name: str,
     owner_name: str = "",
+    owner_id: str = "",
     source_url: str = "",
     checked_at: date | None = None,
     activity_score: float = 0,
@@ -236,6 +237,8 @@ def add_playlist(
         session.flush()
     playlist.name = name.strip() or playlist.name
     playlist.owner_name = owner_name.strip()
+    if owner_id.strip():
+        playlist.owner_id = owner_id.strip()
     playlist.source_url = source_url.strip()
     playlist.checked_at = checked_at
     playlist.activity_score = activity_score
@@ -1490,6 +1493,20 @@ def _note_match(playlist: Playlist, title: str) -> None:
     playlist.matching_tracks = ", ".join(names)
 
 
+def _rename_library_track(session: Session, track: Track, title: str) -> None:
+    new_title = title.strip()
+    old_title = track.title
+    if not new_title or new_title == old_title:
+        return
+    track.title = new_title
+    for playlist in session.scalars(select(Playlist)).all():
+        names = [part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()]
+        if old_title not in names:
+            continue
+        playlist.matching_tracks = ", ".join(dict.fromkeys(new_title if name == old_title else name for name in names))
+        _link_match(session, track, playlist)
+
+
 def cyanite_focus_tracks(session: Session) -> list[Track]:
     return list(
         session.scalars(
@@ -1510,7 +1527,7 @@ def _ensure_library_track(session: Session, ref: LibraryTrackRef) -> tuple[Track
         if track is None:
             raise ValueError("The Cyanite library id points at a missing track.")
         if track.title == "Focus track" and ref.title:
-            track.title = _split_cyanite_title(ref.title)[1]
+            _rename_library_track(session, track, _split_cyanite_title(ref.title)[1])
         track.is_focus = True
         return track, False
     if ref.external_id:
@@ -1523,7 +1540,7 @@ def _ensure_library_track(session: Session, ref: LibraryTrackRef) -> tuple[Track
                 raise ValueError("The Spotify id points at a missing track.")
             _remember_cyanite_id(session, track.id, ref.library_id)
             if track.title == "Focus track" and ref.title:
-                track.title = _split_cyanite_title(ref.title)[1]
+                _rename_library_track(session, track, _split_cyanite_title(ref.title)[1])
             track.is_focus = True
             return track, False
     artist_name, song = _split_cyanite_title(ref.title)
@@ -1562,6 +1579,17 @@ def sync_cyanite_library(session: Session, client: CyaniteClient) -> str:
     audit(session, "cyanite_sync", "library", "", f"{created} new")
     session.flush()
     return f"Cyanite library synced. {created} new focus tracks, {linked} already linked."
+
+
+def cyanite_sync_due(session: Session, now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    latest = session.scalar(select(AuditEvent).where(AuditEvent.action == "cyanite_sync").order_by(AuditEvent.id.desc()))
+    if latest is None or latest.created_at is None:
+        return True
+    moment = latest.created_at
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return now - moment >= timedelta(days=1)
 
 
 def upload_focus_track(
@@ -1677,6 +1705,72 @@ def _keyword_playlists(session: Session, track: Track, spotify_client, matches: 
     return f" Spotify keyword search added {added} unverified playlists."
 
 
+def similar_songs(session: Session, track: Track) -> dict[str, str]:
+    songs: dict[str, str] = {}
+    for comparison in track.comparisons:
+        link = comparison.link or ""
+        if "/track/" not in link:
+            continue
+        spotify_id = link.rsplit("/", 1)[-1].split("?")[0]
+        label = " — ".join(part for part in (comparison.reference_artist, comparison.reference_track) if part)
+        songs[spotify_id] = label or spotify_id
+    return songs
+
+
+def note_overlap(session: Session, track: Track, playlist: Playlist, data: dict) -> int | None:
+    items = (data.get("tracks") or {}).get("items")
+    if not isinstance(items, list):
+        return None
+    songs = similar_songs(session, track)
+    found: list[str] = []
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        title = songs.get(row.get("spotifyId"))
+        if title and title not in found:
+            found.append(title)
+    match = session.get(CyanitePlaylistMatch, (track.id, playlist.id))
+    if match is None:
+        match = CyanitePlaylistMatch(track_id=track.id, playlist_id=playlist.id)
+        session.add(match)
+    match.overlap_count = len(found)
+    match.overlap_titles = found
+    session.flush()
+    return len(found)
+
+
+def remember_spotify_owner(session: Session, playlist: Playlist) -> None:
+    from connie.platforms.spotify import SpotifyError
+    from connie.platforms.spotify import client_from_env as spotify_client_from_env
+
+    try:
+        owner_id, name = spotify_client_from_env().owner(playlist.canonical_id)
+    except SpotifyError:
+        return
+    if owner_id:
+        playlist.owner_id = owner_id
+    if name:
+        playlist.owner_name = name
+
+
+def shared_curator_playlists(session: Session, playlist: Playlist) -> list[Playlist]:
+    found: dict[int, Playlist] = {}
+    if playlist.owner_id:
+        for other in session.scalars(select(Playlist).where(Playlist.owner_id == playlist.owner_id, Playlist.id != playlist.id)).all():
+            found[other.id] = other
+    route = _latest_route(session, playlist.id)
+    address = (route.address or "").strip() if route is not None and route.status == "confirmed" else ""
+    if address:
+        matches = session.scalars(
+            select(Playlist)
+            .join(SubmissionRoute, SubmissionRoute.playlist_id == Playlist.id)
+            .where(SubmissionRoute.status == "confirmed", SubmissionRoute.address == address, Playlist.id != playlist.id)
+        ).all()
+        for other in matches:
+            found[other.id] = other
+    return list(found.values())
+
+
 def identified_playlists(
     session: Session,
     track: Track,
@@ -1716,20 +1810,46 @@ def identified_playlists(
             continue
         if contact == "missing" and confirmed:
             continue
+        match = session.get(CyanitePlaylistMatch, (track.id, playlist.id))
+        insight = session.get(PlaylistInsight, playlist.id)
         rows.append(
             {
                 "playlist": playlist,
                 "route": route,
-                "insight": session.get(PlaylistInsight, playlist.id),
+                "insight": insight,
                 "confirmed": confirmed,
                 "fee": route_fee,
+                "overlap": match.overlap_count if match is not None else None,
+                "overlap_titles": list(match.overlap_titles or []) if match is not None else [],
             }
         )
+
+    def listener_value(row: dict):
+        bounds = row["insight"].details.get("listeners", {}) if row["insight"] else {}
+        low = bounds.get("min")
+        high = bounds.get("max")
+        if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+            return (low + high) / 2
+        if isinstance(low, (int, float)):
+            return low
+        return row["playlist"].listener_count
 
     def sort_key(row: dict):
         playlist = row["playlist"]
         if sort == "contact":
             return (0 if row["confirmed"] else 1, playlist.name.lower())
+        if sort == "overlap":
+            listeners = listener_value(row)
+            followers = playlist.follower_count
+            return (
+                row["overlap"] is None,
+                -(row["overlap"] or 0),
+                listeners is None,
+                -(listeners or 0),
+                followers is None,
+                -(followers or 0),
+                playlist.name.lower(),
+            )
         if sort == "listeners":
             bounds = row["insight"].details.get("listeners", {}) if row["insight"] else {}
             value = bounds.get("min", playlist.listener_count)
@@ -1792,19 +1912,39 @@ def search_playlist_contact(session: Session, playlist_id: int, fetch=None) -> s
     route = _latest_route(session, playlist.id)
     curator = route.curator.name if route is not None and route.curator is not None else playlist.owner_name
     insight = session.get(PlaylistInsight, playlist_id)
-    candidates = list(insight.details.get("routes", [])) if insight else []
+    candidates = []
+    for route in (insight.details.get("routes", []) if insight else []):
+        if isinstance(route, dict):
+            item = dict(route)
+            item["source"] = "artist.tools"
+            candidates.append(item)
     description = playlist.activity_note or ""
 
     for email in EMAIL.findall(description):
-        candidates.append({"url": "", "address": email, "title": "Email in playlist description", "kind": "email"})
+        candidates.append({"url": "", "address": email, "title": "Email in playlist description", "kind": "email", "source": "playlist description"})
     for url in re.findall(r"https?://[^\s<>]+", description):
         if form_url(url):
-            candidates.append({"url": url, "address": "", "title": "Link in playlist description", "kind": "form"})
+            candidates.append({"url": url, "address": "", "title": "Link in playlist description", "kind": "form", "source": "playlist description"})
+    if playlist.owner_name or playlist.owner_id:
+        label = playlist.owner_name or playlist.owner_id
+        extra = f" · {playlist.owner_id}" if playlist.owner_id and playlist.owner_name else ""
+        candidates.append(
+            {
+                "url": f"https://open.spotify.com/user/{playlist.owner_id}" if playlist.owner_id else "",
+                "address": "",
+                "title": f"Spotify owner {label}{extra}",
+                "kind": "profile",
+                "source": "spotify owner",
+            }
+        )
     if not candidates:
         try:
-            candidates = find_public_contacts(playlist.name, curator, fetch=fetch)
+            found = find_public_contacts(playlist.name, curator, fetch=fetch)
         except OSError as exc:
             raise ValueError("Contact search is unavailable. Try again or enter the curator’s published submission route.") from exc
+        for item in found:
+            item["source"] = "web search"
+            candidates.append(item)
     playlist.contact_candidates = candidates
     audit(session, "contact_search", "playlist", str(playlist.id), str(len(playlist.contact_candidates)))
     session.flush()

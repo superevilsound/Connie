@@ -54,6 +54,11 @@ def create_schema(engine: Engine) -> None:
             ("selected", "INTEGER DEFAULT 0"),
             ("unverified", "INTEGER DEFAULT 0"),
             ("contact_candidates", "TEXT DEFAULT '[]'"),
+            ("owner_id", "TEXT DEFAULT ''"),
+        ],
+        "cyanite_playlist_matches": [
+            ("overlap_count", "INTEGER"),
+            ("overlap_titles", "TEXT DEFAULT '[]'"),
         ],
         "submission_routes": [("fee", "TEXT DEFAULT 'unknown'")],
         "placements": [("lineup_status", "TEXT DEFAULT 'unchecked'")],

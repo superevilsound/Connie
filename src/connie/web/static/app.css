@@ -272,7 +272,8 @@ pre {
 
 a { color: var(--paper); }
 .track-list a,
-.panel a { color: var(--signal); }
+.panel a,
+table a { color: var(--signal); }
 
 .plain { padding-left: 1.1rem; }
 .track-list { list-style: none; padding: 0; }

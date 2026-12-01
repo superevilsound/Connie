@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}{{ row.playlist.name }} · {{ track.title }}{% endblock %}
+{% block body %}
+  {% include "campaign_nav.html" %}
+  <p class="back"><a href="/campaigns/{{ campaign.id }}/playlists">All playlists</a></p>
+  <h2>{{ row.playlist.name }}</h2>
+  {% if row.insight %}
+    {% set data = row.insight.details %}
+    <p>artist.tools · refreshed {{ row.insight.fetched_at.date() }}{% if data.as_of %} · provider observation {{ data.as_of[:10] }}{% endif %}</p>
+    <p>{% if data.followers is not none %}Followers {{ data.followers }} · {% endif %}
+    {% if data.listeners.min is number and data.listeners.max is number %}Estimated listeners per song {{ data.listeners.min }}–{{ data.listeners.max }} · {% endif %}
+    {% if data.last_add %}Latest listed track addition {{ data.last_add[:10] }}{% endif %}</p>
+  {% else %}
+    <p>Cyanite matched this playlist. Refresh analytics for reach and recent activity.</p>
+  {% endif %}
+  <p>Spotify owner {% if row.playlist.owner_name %}{{ row.playlist.owner_name }}{% else %}not recorded{% endif %}{% if row.playlist.owner_id %} · {{ row.playlist.owner_id }}{% endif %}</p>
+  {% if shared_owner %}
+    <p>Shared curator {% for other in shared_owner %}<a href="/campaigns/{{ campaign.id }}/playlists/{{ other.id }}">{{ other.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
+  {% if shared_address %}
+    <p>Same confirmed submission address {% for other in shared_address %}<a href="/campaigns/{{ campaign.id }}/playlists/{{ other.id }}">{{ other.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
+  <p>Similar songs on this playlist {% if row.overlap is not none %}{{ row.overlap }}{% else %}not counted yet{% endif %}</p>
+  {% if row.overlap_titles %}
+    <ul>
+      {% for title in row.overlap_titles %}<li>{{ title }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  {% if submission_status %}<p>{{ submission_status }}</p>{% endif %}
+  {% if row.submitted and row.submitted.placed_on %}
+    <p>Placement confirmed {{ row.submitted.placed_on }}.</p>
+  {% elif row.submitted and row.selected %}
+    <p>Submitted {{ row.submitted.submitted_on }}. Placement is checked automatically until the recording is on this playlist.</p>
+  {% elif row.submitted %}
+    <p>Submitted {{ row.submitted.submitted_on }}. Select this playlist to keep checking placement.</p>
+  {% endif %}
+  <form method="post" action="/campaigns/{{ campaign.id }}/playlists/{{ row.playlist.id }}/work/refresh" hx-boost="false"><button>Refresh analytics</button></form>
+  <form method="post" action="/campaigns/{{ campaign.id }}/playlists/{{ row.playlist.id }}/select" class="inline">
+    <input type="hidden" name="selected" value="{{ 'no' if row.selected else 'yes' }}" />
+    <button type="submit">{{ "Remove" if row.selected else "Select" }}</button>
+  </form>
+  <h3>Submission routes</h3>
+  {% for candidate in row.playlist.contact_candidates %}
+    <p>{% if candidate.source %}{{ candidate.source }} · {% endif %}{% if candidate.url %}<a href="{{ candidate.url }}" target="_blank" rel="noopener">{{ candidate.title }}</a>{% else %}{{ candidate.title }}{% endif %} {{ candidate.address }}</p>
+    {% if candidate.kind in ['email', 'form'] %}
+    <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/confirm">
+      <input type="hidden" name="kind" value="{{ 'email' if candidate.address else 'form' }}">
+      <input type="hidden" name="address" value="{{ candidate.address or candidate.url }}">
+      <button>Confirm this {{ 'email' if candidate.address else 'submission link' }}</button>
+    </form>
+    {% endif %}
+  {% else %}
+    <p>No candidate route yet. Refresh analytics, then search again.</p>
+  {% endfor %}
+  <details><summary>Enter a submission route</summary>
+  <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/confirm" class="stack">
+    <label>Submission email or form URL <input name="address" value="{{ row.route.address if row.route else '' }}" required /></label>
+    <label>Route
+      <select name="kind">
+        <option value="email">Email</option>
+        <option value="form">Form</option>
+      </select>
+    </label>
+    <label>Fee
+      <select name="fee" required>
+        <option value="unknown">Unknown</option>
+        <option value="none">No fee</option>
+        <option value="paid">Paid</option>
+      </select>
+    </label>
+    <label>Curator <input name="curator_name" value="{{ row.playlist.owner_name }}" /></label>
+    <button type="submit">Confirm contact</button>
+  </form>
+  </details>
+  <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/contact" class="inline">
+    <button type="submit">Find contact</button>
+  </form>
+  {% if row.confirmed %}
+    {% if row.route.kind == 'form' and row.route.address.startswith(('https://','http://')) %}
+      <a href="{{ row.route.address }}" target="_blank" rel="noopener">Open submission form</a>
+    {% else %}<p>Submission email · {{ row.route.address }}</p>{% endif %}
+    {% if not row.submitted %}
+      <form method="post" action="/campaigns/{{ campaign.id }}/playlists/{{ row.playlist.id }}/work/submitted"><button>Mark submitted manually</button></form>
+    {% else %}<a href="/campaigns/{{ campaign.id }}/outreach">View submitted pitch</a>{% endif %}
+  {% endif %}
+{% endblock %}

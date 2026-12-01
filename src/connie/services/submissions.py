@@ -67,6 +67,8 @@ def watch_placements(session, campaign):
             data = refresh(session, item.lead.playlist)
         except ValueError:
             continue
+        ops.note_overlap(session, campaign.track, item.lead.playlist, data)
+        ops.remember_spotify_owner(session, item.lead.playlist)
         if check(session, item, data):
             confirmed.append(item.lead.playlist.name)
     return confirmed

@@ -173,6 +173,7 @@ class Playlist(Base):
     canonical_id: Mapped[str] = mapped_column(String(200), nullable=False)
     name: Mapped[str] = mapped_column(String(300), nullable=False)
     owner_name: Mapped[str] = mapped_column(String(200), default="")
+    owner_id: Mapped[str] = mapped_column(String(120), default="")
     source_url: Mapped[str] = mapped_column(Text, default="")
     checked_at: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     activity_score: Mapped[float] = mapped_column(Float, default=0)
@@ -459,3 +460,5 @@ class CyanitePlaylistMatch(Base):
     __tablename__ = "cyanite_playlist_matches"
     track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id"), primary_key=True)
     playlist_id: Mapped[int] = mapped_column(ForeignKey("playlists.id"), primary_key=True)
+    overlap_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overlap_titles: Mapped[list] = mapped_column(JSON, default=list)

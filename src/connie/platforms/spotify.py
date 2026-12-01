@@ -89,6 +89,11 @@ class SpotifyClient:
             return "absent"
         return "unchecked"
 
+    def owner(self, playlist_id: str) -> tuple[str, str]:
+        payload = self._get(f"/v1/playlists/{playlist_id}?fields=owner(id,display_name)")
+        owner = payload.get("owner") or {}
+        return str(owner.get("id") or ""), str(owner.get("display_name") or "")
+
     def search_playlists(self, query: str, limit: int = 5) -> list[PlaylistSearchHit]:
         text = query.strip()
         if not text:

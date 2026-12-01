@@ -40,7 +40,7 @@
     {% set artist_match = namespace(show=false) %}
     {% for release in artist.releases %}
       {% for track in release.tracks %}
-        {% if not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower() %}
+        {% if track.is_focus and (not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower()) %}
           {% set artist_match.show = true %}
         {% endif %}
       {% endfor %}
@@ -52,7 +52,7 @@
         {% for release in artist.releases %}
           {% set release_match = namespace(show=false) %}
           {% for track in release.tracks %}
-            {% if not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower() %}
+            {% if track.is_focus and (not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower()) %}
               {% set release_match.show = true %}
             {% endif %}
           {% endfor %}
@@ -60,7 +60,7 @@
             <p class="meta">{{ release.title }}</p>
             <ul class="track-list">
               {% for track in release.tracks %}
-                {% if not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower() %}
+                {% if track.is_focus and (not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower()) %}
                   <li>
                     {% if track.artwork_url %}<img class="artwork" src="{{ track.artwork_url }}" alt="" />{% endif %}
                     <strong>{{ 'Sync recording title from Cyanite' if track.title == 'Focus track' else track.title }}</strong>
