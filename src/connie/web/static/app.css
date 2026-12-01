@@ -237,6 +237,24 @@ table { width: 100%; border-collapse: collapse; }
   margin-bottom: 1rem;
 }
 
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  margin: 0.4rem 0 1rem;
+}
+
+.tabs a { text-decoration: none; }
+
+.tabs a.current { color: var(--signal); }
+
+.back { color: var(--mute); }
+
+@media (max-width: 700px) {
+  .mast, .tabs, .filters, .inline { flex-direction: column; align-items: stretch; }
+  .stats { grid-template-columns: 1fr; }
+}
+
 th, td {
   text-align: left;
   vertical-align: top;

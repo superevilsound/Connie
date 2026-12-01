@@ -57,6 +57,7 @@ def create_schema(engine: Engine) -> None:
         ],
         "submission_routes": [("fee", "TEXT DEFAULT 'unknown'")],
         "placements": [("lineup_status", "TEXT DEFAULT 'unchecked'")],
+        "leads": [("selected", "INTEGER DEFAULT 0")],
     }
     with engine.connect() as connection:
         for table, columns in additions.items():

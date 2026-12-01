@@ -1,11 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Outreach{% endblock %}
 {% block body %}
+  {% if scoped %}
+    {% include "campaign_nav.html" %}
+  {% endif %}
   <section class="lede">
     <h1>Outreach</h1>
     <p>Each note is written for one playlist. The simulator never leaves this machine.</p>
   </section>
-  {% if campaigns %}
+  {% if campaigns and not scoped %}
     <form method="get" class="inline">
       <label>Campaign
         <select name="campaign" onchange="this.form.submit()">

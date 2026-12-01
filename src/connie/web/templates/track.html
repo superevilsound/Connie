@@ -148,7 +148,7 @@
           {{ row.playlist.name }}
           <span class="tag">{{ row.playlist.source or "manual" }}</span>
           {% if row.playlist.unverified %}<span class="tag">artist not verified</span>{% endif %}
-          {% if row.playlist.selected %}<span class="tag">selected</span>{% endif %}
+          {% if row.selected %}<span class="tag">selected</span>{% endif %}
         </h3>
         <p class="meta">
           Followers {{ row.playlist.follower_count if row.playlist.follower_count is not none else "unknown" }}
@@ -161,8 +161,8 @@
         {% if row.playlist.unverified %}<p>The similar artist was not verified on this playlist.</p>{% endif %}
         {% if row.playlist.activity_note %}<p class="meta">{{ row.playlist.activity_note }}</p>{% endif %}
         <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/select" class="inline">
-          <input type="hidden" name="selected" value="{{ 'no' if row.playlist.selected else 'yes' }}" />
-          <button type="submit">{{ "Remove" if row.playlist.selected else "Select" }}</button>
+          <input type="hidden" name="selected" value="{{ 'no' if row.selected else 'yes' }}" />
+          <button type="submit">{{ "Remove" if row.selected else "Select" }}</button>
         </form>
         <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/contact" class="inline">
           <button type="submit">Find contact</button>

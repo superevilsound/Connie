@@ -45,12 +45,12 @@ def test_operator_screens_render(tmp_path):
         follow_redirects=True,
     )
     assert started.status_code == 200
-    assert "Discovery" in started.text
+    assert "Elzera focus" in started.text
+    assert "1000000" in started.text or "1,000,000" in started.text
 
     for path in ("/discovery", "/outreach", "/reporting"):
         page = client.get(path)
         assert page.status_code == 200
+        assert "Choose a promotion" in page.text
 
-    reporting = client.get("/reporting")
-    assert "1000000" in reporting.text or "1,000,000" in reporting.text
     assert date(2027, 5, 28)

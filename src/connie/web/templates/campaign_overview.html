@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{{ track.title }}{% endblock %}
+{% block body %}
+  {% include "campaign_nav.html" %}
+  <section class="stats">
+    <article>
+      <h2>Lifetime</h2>
+      <p class="figure">{{ report.lifetime | pretty }}</p>
+      <p class="meta">of {{ report.target }} · as of {{ report.as_of | pretty }}</p>
+    </article>
+    <article>
+      <h2>28-day pace</h2>
+      <p class="figure {% if on_pace %}pace-met{% endif %}">{{ report.pace_28 | pretty }}</p>
+    </article>
+    <article>
+      <h2>Required pace</h2>
+      <p class="figure">{{ report.required_daily | pretty }}</p>
+    </article>
+  </section>
+  <article class="panel">
+    <h2>Next</h2>
+    <p><a href="{{ next_href }}">{{ next_label }}</a></p>
+    <p class="meta">{{ release.title }}{% if track.direct_link %} · <a href="{{ track.direct_link }}">listening link</a>{% endif %}</p>
+  </article>
+  <article class="panel">
+    <h2>Current outreach</h2>
+    {% set moving = [] %}
+    {% for label in ["replied", "sent", "queued"] %}
+      {% if pitch_groups[label] %}
+        {% set _ = moving.append(label) %}
+        <h3>{{ label }}</h3>
+        <ul class="plain">
+          {% for pitch in pitch_groups[label] %}
+            <li><strong>{{ pitch.playlist }}</strong>{% if pitch.subject %} · {{ pitch.subject }}{% endif %}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endfor %}
+    {% if not moving %}
+      <p class="empty">Nothing is in motion yet.</p>
+    {% endif %}
+  </article>
+  <form method="post" action="/campaigns/{{ campaign.id }}/archive">
+    <button type="submit">Archive promotion</button>
+  </form>
+{% endblock %}

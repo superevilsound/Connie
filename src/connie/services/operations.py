@@ -320,17 +320,27 @@ def create_campaign(
     track = session.get(Track, track_id)
     if track is None:
         raise ValueError("Track not found.")
+    platform = platform.strip().lower()
+    existing = session.scalar(
+        select(Campaign).where(
+            Campaign.track_id == track.id,
+            Campaign.platform == platform,
+            Campaign.status != "archived",
+        )
+    )
+    if existing is not None:
+        return existing
     release = track.release
     campaign = Campaign(
         artist_id=release.artist_id,
         release_id=release.id,
         track_id=track.id,
         name=name.strip() or f"{release.artist.name} — {track.title}",
-        platform=platform.strip().lower(),
+        platform=platform,
         target_date=target_date,
         baseline_listens=baseline_listens,
         tracked_spend_cents=tracked_spend_cents,
-        status="draft",
+        status="active",
     )
     session.add(campaign)
     goal = session.scalar(
@@ -341,6 +351,7 @@ def create_campaign(
     elif target_date is not None:
         goal.target_date = target_date
     audit(session, "create_campaign", "campaign", campaign.name, campaign.platform)
+    session.flush()
     return campaign
 
 
@@ -1127,31 +1138,68 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
     }
 
 
-def promotion_cards(session: Session, today: date | None = None) -> list[dict]:
+def next_action(session: Session, campaign: Campaign, attention: int | None = None) -> tuple[str, str]:
+    if attention is None:
+        board = dashboard_for_track(session, campaign.track_id)
+        attention = len(board["pitch_groups"]["sent"]) + len(board["pitch_groups"]["replied"])
+    selected = session.scalar(select(Lead).where(Lead.campaign_id == campaign.id, Lead.selected.is_(True)))
+    if attention:
+        return f"/campaigns/{campaign.id}/outreach", "Reply"
+    if selected is None:
+        return f"/campaigns/{campaign.id}/playlists", "Choose playlists"
+    return f"/campaigns/{campaign.id}/outreach", "Review pitches"
+
+
+def promotion_cards(
+    session: Session,
+    today: date | None = None,
+    *,
+    status: str = "active",
+    query: str = "",
+) -> list[dict]:
     today = today or datetime.now(timezone.utc).date()
     campaigns = session.scalars(
         select(Campaign).where(Campaign.platform == "spotify").order_by(Campaign.id.desc())
     ).all()
+    needle = query.strip().lower()
     cards = []
     for campaign in campaigns:
+        label = "paused" if campaign.paused or campaign.status == "paused" else campaign.status
+        if status == "archived" and label != "archived":
+            continue
+        if status == "paused" and label != "paused":
+            continue
+        if status == "active" and label in {"paused", "archived"}:
+            continue
         board = dashboard_for_track(session, campaign.track_id, today)
+        if needle and needle not in board["artist"].name.lower() and needle not in board["track"].title.lower():
+            continue
         report: PaceReport = board["report"]
+        waiting = len(board["pitch_groups"]["sent"]) + len(board["pitch_groups"]["replied"])
+        next_href, next_label = next_action(session, campaign, waiting)
         cards.append(
             {
+                "id": campaign.id,
                 "name": campaign.name,
                 "artist": board["artist"].name,
                 "title": board["track"].title,
                 "track_id": campaign.track_id,
                 "artwork_url": board["track"].artwork_url or "",
                 "lifetime": report.lifetime,
+                "target": report.target,
                 "pace_28": report.pace_28,
                 "required_daily": report.required_daily,
+                "as_of": report.as_of,
                 "on_pace": board["on_pace"],
                 "playlists": board["confirmed_adds"],
                 "waiting": len(board["pitch_groups"]["sent"]),
-                "status": "paused" if campaign.paused else campaign.status,
+                "attention": waiting,
+                "status": label,
+                "next_href": next_href,
+                "next_label": next_label,
             }
         )
+    cards.sort(key=lambda card: (0 if card["attention"] else 1, card["artist"].lower(), card["title"].lower()))
     return cards
 
 
@@ -1224,10 +1272,32 @@ def set_paused(session: Session, campaign_id: int, paused: bool) -> Campaign:
     campaign = session.get(Campaign, campaign_id)
     if campaign is None:
         raise ValueError("Campaign not found.")
+    if campaign.status == "archived":
+        raise ValueError("An archived promotion stays closed.")
     campaign.paused = paused
     campaign.status = "paused" if paused else "active"
     audit(session, "pause" if paused else "resume", "campaign", str(campaign.id), campaign.name)
     return campaign
+
+
+def archive_campaign(session: Session, campaign_id: int) -> Campaign:
+    campaign = session.get(Campaign, campaign_id)
+    if campaign is None:
+        raise ValueError("Campaign not found.")
+    campaign.status = "archived"
+    campaign.paused = False
+    audit(session, "archive", "campaign", str(campaign.id), campaign.name)
+    return campaign
+
+
+def open_campaign(session: Session, track_id: int, platform: str = "spotify") -> Campaign | None:
+    return session.scalar(
+        select(Campaign).where(
+            Campaign.track_id == track_id,
+            Campaign.platform == platform,
+            Campaign.status != "archived",
+        )
+    )
 
 
 def followup_due(sent_on: date, today: date, business_days: int, replied: bool, accepts_followups: bool) -> bool:
@@ -1633,12 +1703,45 @@ def identified_playlists(
     return rows
 
 
-def set_playlist_selected(session: Session, playlist_id: int, selected: bool) -> str:
+def set_playlist_selected(session: Session, campaign_id: int, playlist_id: int, selected: bool) -> str:
+    campaign = session.get(Campaign, campaign_id)
+    if campaign is None:
+        raise ValueError("Campaign not found.")
+    if campaign.status == "archived":
+        raise ValueError("This promotion is archived.")
     playlist = session.get(Playlist, playlist_id)
     if playlist is None:
         raise ValueError("Playlist not found.")
-    playlist.selected = selected
+    if playlist.platform != campaign.platform:
+        raise ValueError("That playlist is on a different platform.")
+    lead = session.scalar(select(Lead).where(Lead.campaign_id == campaign.id, Lead.playlist_id == playlist.id))
+    if lead is None:
+        lead = Lead(campaign_id=campaign.id, playlist_id=playlist.id, status="held")
+        session.add(lead)
+    lead.selected = selected
+    session.flush()
     return f"{playlist.name} {'selected' if selected else 'removed from the selection'}."
+
+
+def campaign_lead(session: Session, campaign_id: int, lead_id: int) -> Lead:
+    lead = session.get(Lead, lead_id)
+    if lead is None or lead.campaign_id != campaign_id:
+        raise ValueError("That lead is not part of this campaign.")
+    return lead
+
+
+def campaign_pitch(session: Session, campaign_id: int, pitch_id: int) -> Pitch:
+    pitch = session.get(Pitch, pitch_id)
+    if pitch is None or pitch.lead.campaign_id != campaign_id:
+        raise ValueError("That pitch is not part of this campaign.")
+    return pitch
+
+
+def campaign_playlist(session: Session, campaign_id: int, playlist_id: int) -> Lead:
+    lead = session.scalar(select(Lead).where(Lead.campaign_id == campaign_id, Lead.playlist_id == playlist_id))
+    if lead is None:
+        raise ValueError("That playlist is not part of this campaign.")
+    return lead
 
 
 def search_playlist_contact(session: Session, playlist_id: int, fetch=None) -> str:
@@ -1720,29 +1823,62 @@ def launch_selected_campaign(
     track = session.get(Track, track_id)
     if track is None:
         raise ValueError("Track not found.")
-    chosen = [
-        row["playlist"]
-        for row in identified_playlists(session, track)
-        if row["playlist"].selected and row["confirmed"]
-    ]
+    campaign = open_campaign(session, track.id, "spotify")
+    if campaign is None:
+        raise ValueError("Open a promotion before launching.")
+    chosen = []
+    for lead in session.scalars(select(Lead).where(Lead.campaign_id == campaign.id, Lead.selected.is_(True))).all():
+        route = _latest_route(session, lead.playlist_id)
+        confirmed = bool(
+            route
+            and route.status == "confirmed"
+            and ((route.address or "").strip() or (route.curator and route.curator.email))
+        )
+        if confirmed:
+            chosen.append(lead.playlist)
     if not chosen:
         raise ValueError("Select playlists with a confirmed contact before launching.")
-    campaign = session.scalar(
-        select(Campaign).where(Campaign.track_id == track.id, Campaign.platform == "spotify").order_by(Campaign.id.desc())
-    )
-    if campaign is None:
-        campaign = create_campaign(
-            session,
-            track_id=track.id,
-            platform="spotify",
-            name=name.strip() or f"{track.title} focus",
-            target_date=target_date,
-            baseline_listens=baseline_listens,
-            tracked_spend_cents=tracked_spend_cents,
-        )
-        session.flush()
     rank_campaign(session, campaign.id, {playlist.id for playlist in chosen})
     return campaign
+
+
+def migrate_playlist_selection(session: Session) -> None:
+    """Copy a global playlist selection onto a lead only when one campaign owns it."""
+    done = session.scalar(select(AuditEvent).where(AuditEvent.action == "selection_migrated"))
+    if done is not None:
+        return
+    for playlist in session.scalars(select(Playlist).where(Playlist.selected.is_(True))).all():
+        leads = session.scalars(select(Lead).where(Lead.playlist_id == playlist.id)).all()
+        if len(leads) == 1:
+            leads[0].selected = True
+            continue
+        if len(leads) > 1:
+            audit(
+                session,
+                "selection_unresolved",
+                "playlist",
+                str(playlist.id),
+                "More than one campaign already has this playlist.",
+            )
+            continue
+        titles = {part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()}
+        owners = []
+        if titles:
+            for campaign in session.scalars(select(Campaign).where(Campaign.status != "archived")).all():
+                if campaign.platform == playlist.platform and campaign.track.title in titles:
+                    owners.append(campaign)
+        if len(owners) == 1:
+            session.add(Lead(campaign_id=owners[0].id, playlist_id=playlist.id, selected=True, status="held"))
+        else:
+            audit(
+                session,
+                "selection_unresolved",
+                "playlist",
+                str(playlist.id),
+                "No single campaign owns this selected playlist.",
+            )
+    audit(session, "selection_migrated", "playlist", "", "Global selections copied onto leads.")
+    session.flush()
 
 
 def campaign_list(session: Session) -> list[Campaign]:

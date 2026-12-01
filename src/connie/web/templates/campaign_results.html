@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Results · {{ track.title }}{% endblock %}
+{% block body %}
+  {% include "campaign_nav.html" %}
+  <section class="stats">
+    <article>
+      <h2>Lifetime</h2>
+      <p class="figure">{{ report.lifetime | pretty }}</p>
+      <p class="meta">of {{ report.target }} · as of {{ report.as_of | pretty }}</p>
+    </article>
+    <article>
+      <h2>Confirmed adds</h2>
+      <p class="figure">{{ confirmed_adds }}</p>
+    </article>
+    <article>
+      <h2>Spend</h2>
+      <p class="figure">{{ campaign.tracked_spend_cents }}</p>
+      <p class="meta">cents tracked on this campaign</p>
+    </article>
+  </section>
+  <article class="panel">
+    <h2>Placements</h2>
+    <ul class="plain">
+      {% for row in playlist_rows %}
+        <li {% if row.illegitimate %}class="bad"{% endif %}>
+          <strong>{{ row.name }}</strong>
+          · {{ row.standing }}
+          {% if row.curator %}· {{ row.curator }}{% endif %}
+          · {{ row.evidence }}
+          · {{ row.first_known | pretty }} to {{ row.last_known | pretty }}
+        </li>
+      {% else %}
+        <li>No confirmed add yet.</li>
+      {% endfor %}
+    </ul>
+  </article>
+  <article class="panel">
+    <h2>Record a placement</h2>
+    <form method="post" action="/reporting/placements" class="stack">
+      <input type="hidden" name="campaign" value="{{ campaign.id }}" />
+      <label>Playlist
+        <select name="playlist_id" required>
+          {% for lead in campaign.leads %}
+            <option value="{{ lead.playlist_id }}">{{ lead.playlist.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Evidence
+        <select name="evidence_type">
+          <option value="curator_confirmation">Curator confirmation</option>
+          <option value="verified_lineup">Verified lineup</option>
+          <option value="platform_report">Platform report</option>
+        </select>
+      </label>
+      <label>Note <input name="evidence_note" /></label>
+      <label>First known <input type="date" name="first_known" /></label>
+      <label>Last known <input type="date" name="last_known" /></label>
+      <button type="submit">Record placement</button>
+    </form>
+  </article>
+  <p>{{ report.review }}</p>
+{% endblock %}

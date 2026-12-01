@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Choose a promotion{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Choose a promotion</h1>
+    <p>Open a campaign before working its playlists, outreach, or results.</p>
+  </section>
+  {% for item in campaigns %}
+    <p><a href="/campaigns/{{ item.id }}">{{ item.artist.name }} — {{ item.track.title }}</a> <span class="meta">{{ item.name }} · {{ item.status }}</span></p>
+  {% else %}
+    <p class="empty">No promotion is open yet.</p>
+  {% endfor %}
+{% endblock %}

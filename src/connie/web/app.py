@@ -37,6 +37,15 @@ def create_app(url: str | None = None) -> FastAPI:
     engine = make_engine(chosen)
     create_schema(engine)
     factory = make_session_factory(engine)
+    migrated = factory()
+    try:
+        ops.migrate_playlist_selection(migrated)
+        migrated.commit()
+    except Exception:
+        migrated.rollback()
+        raise
+    finally:
+        migrated.close()
     app = FastAPI(title="Connie", docs_url=None, redoc_url=None)
     app.state.session_factory = factory
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
@@ -55,6 +64,12 @@ def create_app(url: str | None = None) -> FastAPI:
     def go(path: str, notice: str) -> RedirectResponse:
         joiner = "&" if "?" in path else "?"
         return RedirectResponse(f"{path}{joiner}notice={quote(notice)}", status_code=303)
+
+    def playlist_home(track_id: int, notice: str, session: Session) -> RedirectResponse:
+        campaign = ops.open_campaign(session, track_id, "spotify")
+        if campaign is not None:
+            return go(f"/campaigns/{campaign.id}/playlists", notice)
+        return go(f"/tracks/{track_id}", notice)
 
     @app.post("/webhooks/cyanite")
     async def cyanite_webhook(request: Request):
@@ -85,17 +100,49 @@ def create_app(url: str | None = None) -> FastAPI:
         return Response(status_code=200)
 
     @app.get("/", response_class=HTMLResponse)
-    def roster(request: Request, notice: str = "", session: Session = Depends(session_dep)):
+    def roster(
+        request: Request,
+        notice: str = "",
+        q: str = "",
+        status: str = "active",
+        session: Session = Depends(session_dep),
+    ):
+        chosen_status = status if status in {"active", "paused", "archived"} else "active"
+        artists = ops.load_roster(session)
+        for artist in artists:
+            for release in artist.releases:
+                for track in release.tracks:
+                    track.open_campaign = ops.open_campaign(session, track.id, "spotify")
         return TEMPLATES.TemplateResponse(
             request,
             "roster.html",
             {
+                "artists": artists,
+                "promotions": ops.promotion_cards(session, date.today(), status=chosen_status, query=q),
+                "notice": notice,
+                "query": q,
+                "status_filter": chosen_status,
+            },
+        )
+
+    @app.get("/library", response_class=HTMLResponse)
+    def library(request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        return TEMPLATES.TemplateResponse(
+            request,
+            "library.html",
+            {
                 "artists": ops.load_roster(session),
-                "promotions": ops.promotion_cards(session, date.today()),
-                "voice": ops.current_voice(session),
                 "focus_tracks": ops.cyanite_focus_tracks(session),
                 "notice": notice,
             },
+        )
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings(request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        return TEMPLATES.TemplateResponse(
+            request,
+            "settings.html",
+            {"voice": ops.current_voice(session), "notice": notice},
         )
 
     @app.post("/roster/artists/{artist_id}")
@@ -115,7 +162,7 @@ def create_app(url: str | None = None) -> FastAPI:
             aliases=aliases,
             genres=genres,
         )
-        return go("/", "Artist notes saved.")
+        return go("/library", "Artist notes saved.")
 
     @app.post("/roster/voice")
     def save_voice(
@@ -132,7 +179,7 @@ def create_app(url: str | None = None) -> FastAPI:
             phrases_to_avoid=phrases_to_avoid,
             approved_by=approved_by,
         )
-        return go("/", f"Voice guide v{guide.version} approved.")
+        return go("/settings", f"Voice guide v{guide.version} approved.")
 
     @app.post("/roster/examples")
     def save_example(
@@ -144,8 +191,8 @@ def create_app(url: str | None = None) -> FastAPI:
         try:
             ops.add_example(session, subject=subject, body=body, note=note)
         except ValueError as exc:
-            return go("/", str(exc))
-        return go("/", "Example kept with the current voice guide.")
+            return go("/settings", str(exc))
+        return go("/settings", "Example kept with the current voice guide.")
 
     @app.post("/roster/comparisons")
     def save_comparison(
@@ -180,8 +227,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 fit_score=float(fit_score) if fit_score.strip() else None,
             )
         except ValueError as exc:
-            return go("/", str(exc))
-        return go("/", "Comparison recorded.")
+            return go("/library", str(exc))
+        return go("/library", "Comparison recorded.")
 
     @app.get("/tracks/{track_id}", response_class=HTMLResponse)
     def track_dashboard(
@@ -205,6 +252,11 @@ def create_app(url: str | None = None) -> FastAPI:
             fee=fee,
             contact=contact,
         )
+        open_campaign = ops.open_campaign(session, track_id, "spotify")
+        chosen = {lead.playlist_id: lead for lead in (open_campaign.leads if open_campaign is not None else [])}
+        for row in targets:
+            lead = chosen.get(row["playlist"].id)
+            row["selected"] = bool(lead and lead.selected)
         return TEMPLATES.TemplateResponse(
             request,
             "track.html",
@@ -217,6 +269,7 @@ def create_app(url: str | None = None) -> FastAPI:
                 "playlist_legitimacy": legitimacy,
                 "playlist_fee": fee,
                 "playlist_contact": contact,
+                "open_campaign": open_campaign,
                 **board,
             },
         )
@@ -226,8 +279,8 @@ def create_app(url: str | None = None) -> FastAPI:
         try:
             notice = ops.sync_cyanite_library(session, client_from_env())
         except CyaniteError as exc:
-            return go("/", str(exc))
-        return go("/", notice)
+            return go("/library", str(exc))
+        return go("/library", notice)
 
     @app.post("/cyanite/upload")
     async def cyanite_upload(
@@ -247,8 +300,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 external_id=external_id,
             )
         except CyaniteError as exc:
-            return go("/", str(exc))
-        return go("/", notice)
+            return go("/library", str(exc))
+        return go("/library", notice)
 
     @app.post("/tracks/{track_id}/cyanite")
     def cyanite_matches(
@@ -281,18 +334,21 @@ def create_app(url: str | None = None) -> FastAPI:
         session: Session = Depends(session_dep),
     ):
         try:
-            notice = ops.set_playlist_selected(session, playlist_id, selected == "yes")
+            campaign = ops.open_campaign(session, track_id, "spotify")
+            if campaign is None:
+                raise ValueError("Open a promotion before selecting playlists.")
+            notice = ops.set_playlist_selected(session, campaign.id, playlist_id, selected == "yes")
         except ValueError as exc:
-            return go(f"/tracks/{track_id}", str(exc))
-        return go(f"/tracks/{track_id}", notice)
+            return playlist_home(track_id, str(exc), session)
+        return go(f"/campaigns/{campaign.id}/playlists", notice)
 
     @app.post("/tracks/{track_id}/playlists/{playlist_id}/contact")
     def find_contact(track_id: int, playlist_id: int, session: Session = Depends(session_dep)):
         try:
             notice = ops.search_playlist_contact(session, playlist_id)
         except ValueError as exc:
-            return go(f"/tracks/{track_id}", str(exc))
-        return go(f"/tracks/{track_id}", notice)
+            return playlist_home(track_id, str(exc), session)
+        return playlist_home(track_id, notice, session)
 
     @app.post("/tracks/{track_id}/playlists/{playlist_id}/confirm")
     def confirm_contact(
@@ -314,8 +370,8 @@ def create_app(url: str | None = None) -> FastAPI:
                 curator_name=curator_name,
             )
         except ValueError as exc:
-            return go(f"/tracks/{track_id}", str(exc))
-        return go(f"/tracks/{track_id}", notice)
+            return playlist_home(track_id, str(exc), session)
+        return playlist_home(track_id, notice, session)
 
     @app.post("/tracks/{track_id}/launch")
     def launch_campaign(
@@ -336,9 +392,9 @@ def create_app(url: str | None = None) -> FastAPI:
                 tracked_spend_cents=parse_optional_int(tracked_spend_cents) or 0,
             )
         except ValueError as exc:
-            return go(f"/tracks/{track_id}", str(exc))
+            return playlist_home(track_id, str(exc), session)
         session.flush()
-        return go(f"/discovery?campaign={campaign.id}", "Campaign opened for the selected playlists.")
+        return go(f"/campaigns/{campaign.id}/playlists", "Campaign opened for the selected playlists.")
 
     @app.post("/tracks/{track_id}/spotify")
     def spotify_refresh(track_id: int, session: Session = Depends(session_dep)):
@@ -368,34 +424,166 @@ def create_app(url: str | None = None) -> FastAPI:
             tracked_spend_cents=parse_optional_int(tracked_spend_cents) or 0,
         )
         session.flush()
-        return go(f"/discovery?campaign={campaign.id}", "Campaign opened.")
+        return go(f"/campaigns/{campaign.id}", "Campaign opened.")
+
+    @app.get("/tracks/{track_id}/promote", response_class=HTMLResponse)
+    def promote(track_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        track = session.get(Track, track_id)
+        if track is None:
+            return go("/", "Track not found.")
+        existing = ops.open_campaign(session, track.id, "spotify")
+        if existing is not None:
+            return RedirectResponse(f"/campaigns/{existing.id}", status_code=303)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "promote.html",
+            {
+                "notice": notice,
+                "track": track,
+                "artist": track.release.artist,
+                "release": track.release,
+            },
+        )
+
+    @app.get("/campaigns/{campaign_id}", response_class=HTMLResponse)
+    def campaign_overview(campaign_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        campaign = session.get(Campaign, campaign_id)
+        if campaign is None:
+            return go("/", "Campaign not found.")
+        board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        href, label = ops.next_action(session, campaign)
+        names = {lead.playlist.name for lead in campaign.leads}
+        groups = {
+            stage: [pitch for pitch in pitches if pitch["playlist"] in names]
+            for stage, pitches in board["pitch_groups"].items()
+        }
+        return TEMPLATES.TemplateResponse(
+            request,
+            "campaign_overview.html",
+            {
+                "notice": notice,
+                "tab": "overview",
+                "next_href": href,
+                "next_label": label,
+                **board,
+                "pitch_groups": groups,
+                "campaign": campaign,
+            },
+        )
+
+    @app.post("/campaigns/{campaign_id}/archive")
+    def archive(campaign_id: int, session: Session = Depends(session_dep)):
+        try:
+            ops.archive_campaign(session, campaign_id)
+        except ValueError as exc:
+            return go("/", str(exc))
+        return go("/", "Promotion archived.")
+
+    @app.get("/campaigns/{campaign_id}/playlists", response_class=HTMLResponse)
+    def campaign_playlists(
+        campaign_id: int,
+        request: Request,
+        notice: str = "",
+        sort: str = "followers",
+        source: str = "",
+        legitimacy: str = "",
+        fee: str = "",
+        contact: str = "",
+        session: Session = Depends(session_dep),
+    ):
+        campaign = session.get(Campaign, campaign_id)
+        if campaign is None:
+            return go("/", "Campaign not found.")
+        board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        targets = ops.identified_playlists(
+            session,
+            board["track"],
+            sort=sort if sort in {"followers", "listeners", "activity", "contact"} else "followers",
+            source=source,
+            legitimacy=legitimacy,
+            fee=fee,
+            contact=contact,
+        )
+        leads = {lead.playlist_id: lead for lead in campaign.leads}
+        for row in targets:
+            lead = leads.get(row["playlist"].id)
+            row["selected"] = bool(lead and lead.selected)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "campaign_playlists.html",
+            {
+                "notice": notice,
+                "tab": "playlists",
+                "targets": targets,
+                "playlist_sort": sort,
+                "playlist_source": source,
+                "playlist_legitimacy": legitimacy,
+                "playlist_fee": fee,
+                "playlist_contact": contact,
+                **board,
+                "campaign": campaign,
+            },
+        )
+
+    @app.post("/campaigns/{campaign_id}/playlists/{playlist_id}/select")
+    def campaign_select(
+        campaign_id: int,
+        playlist_id: int,
+        selected: str = Form("yes"),
+        session: Session = Depends(session_dep),
+    ):
+        try:
+            notice = ops.set_playlist_selected(session, campaign_id, playlist_id, selected == "yes")
+        except ValueError as exc:
+            return go(f"/campaigns/{campaign_id}/playlists", str(exc))
+        return go(f"/campaigns/{campaign_id}/playlists", notice)
+
+    @app.get("/campaigns/{campaign_id}/outreach", response_class=HTMLResponse)
+    def campaign_outreach(campaign_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        campaign = session.get(Campaign, campaign_id)
+        if campaign is None:
+            return go("/", "Campaign not found.")
+        context = _outreach_context(session, campaign, notice)
+        context["scoped"] = True
+        context["tab"] = "outreach"
+        board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        context.update({"artist": board["artist"], "track": board["track"], "release": board["release"]})
+        return TEMPLATES.TemplateResponse(request, "outreach.html", context)
+
+    @app.get("/campaigns/{campaign_id}/results", response_class=HTMLResponse)
+    def campaign_results(campaign_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
+        campaign = session.get(Campaign, campaign_id)
+        if campaign is None:
+            return go("/", "Campaign not found.")
+        board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        owned = {lead.playlist_id for lead in campaign.leads}
+        placements = [
+            item
+            for item in board["placements"]
+            if item.campaign_id == campaign.id or (item.campaign_id is None and item.playlist_id in owned)
+        ]
+        names = set()
+        for item in placements:
+            playlist = session.get(Playlist, item.playlist_id)
+            if playlist is not None:
+                names.add(playlist.name)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "campaign_results.html",
+            {
+                "notice": notice,
+                "tab": "results",
+                **board,
+                "placements": placements,
+                "playlist_rows": [row for row in board["playlist_rows"] if row["name"] in names],
+                "confirmed_adds": len({(item.track_id, item.playlist_id) for item in placements}),
+                "campaign": campaign,
+            },
+        )
 
     @app.get("/discovery", response_class=HTMLResponse)
     def discovery(request: Request, campaign: int | None = None, notice: str = "", session: Session = Depends(session_dep)):
-        campaigns = ops.campaign_list(session)
-        current = _selected_campaign(session, campaigns, campaign)
-        leads = []
-        playlists = []
-        if current is not None:
-            from sqlalchemy import select
-
-            playlists = session.scalars(
-                select(Playlist).where(Playlist.platform == current.platform).order_by(Playlist.name)
-            ).all()
-            leads = sorted(current.leads, key=lambda lead: lead.rank_score, reverse=True)
-        rule, _weights = ops.ranking_weights(session)
-        return TEMPLATES.TemplateResponse(
-            request,
-            "discovery.html",
-            {
-                "notice": notice,
-                "campaigns": campaigns,
-                "campaign": current,
-                "playlists": playlists,
-                "leads": leads,
-                "rule": rule,
-            },
-        )
+        return _legacy_campaign(request, session, campaign, notice, "playlists")
 
     @app.post("/discovery/playlists")
     def save_playlist(
@@ -485,39 +673,7 @@ def create_app(url: str | None = None) -> FastAPI:
 
     @app.get("/outreach", response_class=HTMLResponse)
     def outreach(request: Request, campaign: int | None = None, notice: str = "", session: Session = Depends(session_dep)):
-        campaigns = ops.campaign_list(session)
-        current = _selected_campaign(session, campaigns, campaign)
-        pitches = []
-        messages = []
-        attempts = []
-        policy = None
-        if current is not None:
-            policy = ops.current_policy(session, current.id)
-            from sqlalchemy import select
-
-            from connie.db.models import Message, Pitch, SendAttempt
-
-            lead_ids = [lead.id for lead in current.leads]
-            if lead_ids:
-                pitches = session.scalars(select(Pitch).where(Pitch.lead_id.in_(lead_ids)).order_by(Pitch.id.desc())).all()
-                pitch_ids = [pitch.id for pitch in pitches]
-                if pitch_ids:
-                    attempts = session.scalars(select(SendAttempt).where(SendAttempt.pitch_id.in_(pitch_ids))).all()
-                    messages = session.scalars(select(Message).where(Message.pitch_id.in_(pitch_ids)).order_by(Message.id.desc())).all()
-        return TEMPLATES.TemplateResponse(
-            request,
-            "outreach.html",
-            {
-                "notice": notice,
-                "campaigns": campaigns,
-                "campaign": current,
-                "policy": policy,
-                "pitches": pitches,
-                "attempts": attempts,
-                "messages": messages,
-                "voice": ops.current_voice(session),
-            },
-        )
+        return _legacy_campaign(request, session, campaign, notice, "outreach")
 
     @app.post("/outreach/policy")
     def save_policy(
@@ -540,13 +696,13 @@ def create_app(url: str | None = None) -> FastAPI:
             cooldown_days=cooldown_days,
             approved_by=approved_by,
         )
-        return go(f"/outreach?campaign={campaign}", "Send policy approved. Live mailbox sending stays off.")
+        return go(_outreach_path(campaign), "Send policy approved. Live mailbox sending stays off.")
 
     @app.post("/outreach/pause")
     def pause(campaign: int = Form(...), paused: str = Form("yes"), session: Session = Depends(session_dep)):
         ops.set_paused(session, campaign, paused == "yes")
         label = "paused" if paused == "yes" else "resumed"
-        return go(f"/outreach?campaign={campaign}", f"Campaign {label}.")
+        return go(_outreach_path(campaign), f"Campaign {label}.")
 
     @app.post("/outreach/draft")
     def draft(campaign: int = Form(...), lead_id: int = Form(...), session: Session = Depends(session_dep)):
@@ -556,31 +712,40 @@ def create_app(url: str | None = None) -> FastAPI:
         model = os.environ.get("CONNIE_OLLAMA_MODEL", "").strip()
         if model:
             drafter = OllamaDrafter(model=model, fallback=TemplateDrafter())
-        pitch = ops.draft_for_lead(session, lead_id, drafter)
+        try:
+            ops.campaign_lead(session, campaign, lead_id)
+            pitch = ops.draft_for_lead(session, lead_id, drafter)
+        except ValueError as exc:
+            return go(_outreach_path(campaign), str(exc))
         if pitch.status == "rejected":
-            return go(f"/outreach?campaign={campaign}", pitch.rejection_reason)
-        return go(f"/outreach?campaign={campaign}", "Draft is ready for approval.")
+            return go(_outreach_path(campaign), pitch.rejection_reason)
+        return go(_outreach_path(campaign), "Draft is ready for approval.")
 
     @app.post("/outreach/approve")
     def approve(campaign: int = Form(...), pitch_id: int = Form(...), session: Session = Depends(session_dep)):
-        pitch = ops.approve_pitch(session, pitch_id, "operator")
+        try:
+            ops.campaign_pitch(session, campaign, pitch_id)
+            pitch = ops.approve_pitch(session, pitch_id, "operator")
+        except ValueError as exc:
+            return go(_outreach_path(campaign), str(exc))
         if pitch.status != "approved":
-            return go(f"/outreach?campaign={campaign}", pitch.rejection_reason or "Pitch was not approved.")
-        return go(f"/outreach?campaign={campaign}", "Pitch approved.")
+            return go(_outreach_path(campaign), pitch.rejection_reason or "Pitch was not approved.")
+        return go(_outreach_path(campaign), "Pitch approved.")
 
     @app.post("/outreach/queue")
     def queue(campaign: int = Form(...), pitch_id: int = Form(...), session: Session = Depends(session_dep)):
         try:
+            ops.campaign_pitch(session, campaign, pitch_id)
             ops.enqueue_pitch(session, pitch_id)
         except ValueError as exc:
-            return go(f"/outreach?campaign={campaign}", str(exc))
-        return go(f"/outreach?campaign={campaign}", "Pitch queued for the simulated mailbox.")
+            return go(_outreach_path(campaign), str(exc))
+        return go(_outreach_path(campaign), "Pitch queued for the simulated mailbox.")
 
     @app.post("/outreach/run")
     def run_sim(campaign: int = Form(...), session: Session = Depends(session_dep)):
         outcomes = run_available(session, SimulatedMailbox())
         summary = ", ".join(outcomes) or "nothing waiting"
-        return go(f"/outreach?campaign={campaign}", f"Simulator: {summary}")
+        return go(_outreach_path(campaign), f"Simulator: {summary}")
 
     @app.post("/outreach/reply")
     def reply(
@@ -590,39 +755,21 @@ def create_app(url: str | None = None) -> FastAPI:
         body: str = Form(""),
         session: Session = Depends(session_dep),
     ):
-        message = ops.record_reply(session, pitch_id, body, from_addr)
-        return go(f"/outreach?campaign={campaign}", f"Reply filed as {message.intent}.")
+        try:
+            ops.campaign_pitch(session, campaign, pitch_id)
+            message = ops.record_reply(session, pitch_id, body, from_addr)
+        except ValueError as exc:
+            return go(_outreach_path(campaign), str(exc))
+        return go(_outreach_path(campaign), f"Reply filed as {message.intent}.")
 
     @app.post("/outreach/opt-out")
     def opt_out(campaign: int = Form(0), email: str = Form(...), session: Session = Depends(session_dep)):
         ops.suppress_email(session, email, "opt_out")
-        target = f"/outreach?campaign={campaign}" if campaign else "/outreach"
-        return go(target, "Address suppressed for every artist.")
+        return go(_outreach_path(campaign) if campaign else "/outreach", "Address suppressed for every artist.")
 
     @app.get("/reporting", response_class=HTMLResponse)
     def reporting(request: Request, campaign: int | None = None, notice: str = "", session: Session = Depends(session_dep)):
-        campaigns = ops.campaign_list(session)
-        current = _selected_campaign(session, campaigns, campaign)
-        board = None
-        playlists = []
-        if current is not None:
-            board = ops.dashboard_for_track(session, current.track_id, date.today())
-            from sqlalchemy import select
-
-            playlists = session.scalars(
-                select(Playlist).where(Playlist.platform == current.platform).order_by(Playlist.name)
-            ).all()
-        return TEMPLATES.TemplateResponse(
-            request,
-            "reporting.html",
-            {
-                "notice": notice,
-                "campaigns": campaigns,
-                "campaign": current,
-                "board": board,
-                "playlists": playlists,
-            },
-        )
+        return _legacy_campaign(request, session, campaign, notice, "results")
 
     @app.post("/reporting/placements")
     def place(
@@ -637,6 +784,10 @@ def create_app(url: str | None = None) -> FastAPI:
         current = session.get(Campaign, campaign)
         if current is None:
             return go("/reporting", "Campaign not found.")
+        try:
+            ops.campaign_playlist(session, current.id, playlist_id)
+        except ValueError as exc:
+            return go(_reporting_path(campaign), str(exc))
         ops.record_placement(
             session,
             track_id=current.track_id,
@@ -647,7 +798,7 @@ def create_app(url: str | None = None) -> FastAPI:
             first_known=parse_date(first_known),
             last_known=parse_date(last_known),
         )
-        return go(f"/reporting?campaign={campaign}", "Placement recorded.")
+        return go(_reporting_path(campaign), "Placement recorded.")
 
     @app.post("/reporting/import")
     async def import_metrics(
@@ -675,18 +826,60 @@ def create_app(url: str | None = None) -> FastAPI:
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
+    def _legacy_campaign(request: Request, session: Session, campaign_id: int | None, notice: str, tab: str):
+        if campaign_id is not None:
+            found = session.get(Campaign, campaign_id)
+            if found is None:
+                return go("/", "Campaign not found.")
+            target = f"/campaigns/{campaign_id}/{tab}" if tab != "overview" else f"/campaigns/{campaign_id}"
+            if tab == "playlists":
+                target = f"/campaigns/{campaign_id}/playlists"
+            return go(target, notice) if notice else RedirectResponse(target, status_code=303)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "chooser.html",
+            {"notice": notice, "campaigns": ops.campaign_list(session)},
+        )
+
     return app
 
 
-def _selected_campaign(session: Session, campaigns: list[Campaign], campaign_id: int | None) -> Campaign | None:
-    if campaign_id is not None:
-        return session.get(Campaign, campaign_id)
-    return campaigns[0] if campaigns else None
+def _outreach_context(session: Session, campaign: Campaign, notice: str) -> dict:
+    from sqlalchemy import select
+
+    from connie.db.models import Message, Pitch, SendAttempt
+
+    pitches = []
+    messages = []
+    attempts = []
+    policy = ops.current_policy(session, campaign.id)
+    lead_ids = [lead.id for lead in campaign.leads]
+    if lead_ids:
+        pitches = session.scalars(select(Pitch).where(Pitch.lead_id.in_(lead_ids)).order_by(Pitch.id.desc())).all()
+        pitch_ids = [pitch.id for pitch in pitches]
+        if pitch_ids:
+            attempts = session.scalars(select(SendAttempt).where(SendAttempt.pitch_id.in_(pitch_ids))).all()
+            messages = session.scalars(select(Message).where(Message.pitch_id.in_(pitch_ids)).order_by(Message.id.desc())).all()
+    return {
+        "notice": notice,
+        "campaigns": [],
+        "campaign": campaign,
+        "policy": policy,
+        "pitches": pitches,
+        "attempts": attempts,
+        "messages": messages,
+        "voice": ops.current_voice(session),
+        "scoped": False,
+    }
+
+
+def _outreach_path(campaign: int | None) -> str:
+    return f"/campaigns/{campaign}/outreach" if campaign else "/outreach"
 
 
 def _discovery_path(campaign: int | None) -> str:
-    return f"/discovery?campaign={campaign}" if campaign else "/discovery"
+    return f"/campaigns/{campaign}/playlists" if campaign else "/discovery"
 
 
 def _reporting_path(campaign: int | None) -> str:
-    return f"/reporting?campaign={campaign}" if campaign else "/reporting"
+    return f"/campaigns/{campaign}/results" if campaign else "/reporting"

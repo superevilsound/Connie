@@ -1,0 +1,9 @@
+<p class="back"><a href="/">Back to promotions</a></p>
+<h1>{{ artist.name }} — {{ track.title }}</h1>
+<p class="meta">{{ campaign.name }} · {{ campaign.status }}</p>
+<nav class="tabs">
+  <a href="/campaigns/{{ campaign.id }}" {% if tab == "overview" %}class="current"{% endif %}>Overview</a>
+  <a href="/campaigns/{{ campaign.id }}/playlists" {% if tab == "playlists" %}class="current"{% endif %}>Playlists</a>
+  <a href="/campaigns/{{ campaign.id }}/outreach" {% if tab == "outreach" %}class="current"{% endif %}>Outreach</a>
+  <a href="/campaigns/{{ campaign.id }}/results" {% if tab == "results" %}class="current"{% endif %}>Results</a>
+</nav>

@@ -278,6 +278,7 @@ class Lead(Base):
     rank_reason: Mapped[str] = mapped_column(Text, default="")
     rank_inputs: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(40), default="held")
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)
     exploration: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

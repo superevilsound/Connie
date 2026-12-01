@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Promote {{ track.title }}{% endblock %}
+{% block body %}
+  <p class="back"><a href="/">Back to promotions</a></p>
+  <section class="lede">
+    <h1>Promote {{ artist.name }} — {{ track.title }}</h1>
+    <p>{{ release.title }}{% if track.direct_link %} · <a href="{{ track.direct_link }}">listening link</a>{% endif %}</p>
+  </section>
+  <article class="panel">
+    <form method="post" action="/tracks/{{ track.id }}/campaigns" class="stack">
+      <input type="hidden" name="platform" value="spotify" />
+      <label>Name <input name="name" value="{{ artist.name }} — {{ track.title }}" /></label>
+      <label>Target date <input type="date" name="target_date" /></label>
+      <label>Baseline listens <input name="baseline_listens" inputmode="numeric" /></label>
+      <label>Tracked spend, cents <input name="tracked_spend_cents" value="0" /></label>
+      <p class="meta">Goal is one million lifetime Spotify streams. The campaign is saved before any matching runs.</p>
+      <button type="submit">Create promotion</button>
+    </form>
+  </article>
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Settings</h1>
+    <p>The label voice pitches are allowed to use.</p>
+  </section>
+  <article class="panel">
+    <h2>Label voice</h2>
+    <p>Human, specific, artistic. Pitches may only use this guide and verified facts.</p>
+    {% if voice %}
+      <p class="meta">Current version {{ voice.version }}, approved by {{ voice.approved_by }}.</p>
+      <p>{{ voice.tone }}</p>
+    {% endif %}
+    <form method="post" action="/roster/voice" class="stack">
+      <label>Tone <textarea name="tone" required>{% if voice %}{{ voice.tone }}{% else %}Short, human, and specific. Write like Super Evil, not a playlist blast.{% endif %}</textarea></label>
+      <label>Guidance <textarea name="guidance">{% if voice %}{{ voice.guidance }}{% endif %}</textarea></label>
+      <label>Phrases to avoid, one per line
+        <textarea name="phrases_to_avoid">{% if voice %}{{ voice.phrases_to_avoid }}{% else %}guaranteed streams
+guaranteed placement
+bot playlist{% endif %}</textarea>
+      </label>
+      <label>Approved by <input name="approved_by" value="operator" /></label>
+      <button type="submit">Approve voice guide</button>
+    </form>
+    <form method="post" action="/roster/examples" class="stack">
+      <h3>Approved example</h3>
+      <label>Subject <input name="subject" /></label>
+      <label>Body <textarea name="body"></textarea></label>
+      <label>Note <input name="note" /></label>
+      <button type="submit">Keep example</button>
+    </form>
+  </article>
+{% endblock %}

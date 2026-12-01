@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Library{% endblock %}
+{% block body %}
+  <section class="lede">
+    <h1>Library</h1>
+    <p>Tracks, Cyanite uploads, and the comparisons a pitch is allowed to use.</p>
+  </section>
+  <article class="panel">
+    <h2>Cyanite library</h2>
+    <p>A focus track is a song Cyanite has analyzed. The seed track stays off this list until it is linked.</p>
+    <ul class="track-list">
+      {% for track in focus_tracks %}
+        <li>
+          <a href="/tracks/{{ track.id }}">{{ track.release.artist.name }} — {{ track.title }}</a>
+          <span class="tag">Focus</span>
+        </li>
+      {% else %}
+        <li>No Cyanite library track is linked yet.</li>
+      {% endfor %}
+    </ul>
+    <form method="post" action="/cyanite/sync">
+      <button type="submit">Sync library</button>
+    </form>
+    <form method="post" action="/cyanite/upload" enctype="multipart/form-data" class="stack">
+      <label>Title <input name="title" placeholder="Song title" /></label>
+      <label>Spotify track id <input name="external_id" placeholder="Optional" /></label>
+      <label>Master, mp3 up to 15 minutes <input type="file" name="upload" accept="audio/mpeg,.mp3" required /></label>
+      <button type="submit">Upload for analysis</button>
+    </form>
+  </article>
+  {% for artist in artists %}
+    <article class="panel">
+      <header class="panel-head">
+        <h2>{{ artist.name }}</h2>
+      </header>
+      {% for release in artist.releases %}
+        <h3>{{ release.title }}</h3>
+        <ul class="track-list">
+          {% for track in release.tracks %}
+            <li>
+              <a href="/tracks/{{ track.id }}">{{ track.title }}</a>
+              {% if track.is_focus %}<span class="tag">Focus</span>{% endif %}
+              {% for ident in track.platform_ids %}
+                <span class="meta">{{ ident.platform }} {{ ident.external_id }}</span>
+              {% endfor %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% endfor %}
+      <form method="post" action="/roster/artists/{{ artist.id }}" class="stack">
+        <label>Aliases <input name="aliases" value="{{ artist.aliases }}" /></label>
+        <label>Genres <input name="genres" value="{{ artist.genres }}" /></label>
+        <label>Audience notes <textarea name="audience_notes">{{ artist.audience_notes }}</textarea></label>
+        <label>Artist voice notes <textarea name="voice_notes">{{ artist.voice_notes }}</textarea></label>
+        <button type="submit">Save notes</button>
+      </form>
+      <h3>Comparisons</h3>
+      <ul class="plain">
+        {% for release in artist.releases %}
+          {% for track in release.tracks %}
+            {% for comparison in track.comparisons %}
+              <li>
+                <strong>{{ comparison.reference_artist }}</strong>
+                · {{ comparison.kind }}
+                · {{ comparison.status }}
+                {% if comparison.following_figure is not none %}
+                  · {{ comparison.following_figure }} via {{ comparison.following_source }}
+                {% else %}
+                  · following not sourced
+                {% endif %}
+                {% if comparison.evidence %}<span class="meta">{{ comparison.evidence }}</span>{% endif %}
+              </li>
+            {% endfor %}
+          {% endfor %}
+        {% endfor %}
+      </ul>
+      <form method="post" action="/roster/comparisons" class="stack">
+        <h3>Add a comparison</h3>
+        <label>Track
+          <select name="track_id" required>
+            {% for release in artist.releases %}
+              {% for track in release.tracks %}
+                <option value="{{ track.id }}">{{ track.title }}</option>
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </label>
+        <label>Kind
+          <select name="kind">
+            <option value="listener_facing">Listener-facing</option>
+            <option value="production">Production influence</option>
+          </select>
+        </label>
+        <label>Reference artist <input name="reference_artist" required /></label>
+        <label>Reference track <input name="reference_track" /></label>
+        <label>Link <input name="link" /></label>
+        <label>Following source <input name="following_source" placeholder="Spotify for Artists, chart, or other named source" /></label>
+        <label>Following figure <input name="following_figure" inputmode="numeric" /></label>
+        <label>Following as of <input name="following_as_of" type="date" /></label>
+        <label>Why this audience fits <textarea name="evidence" required></textarea></label>
+        <label>Playlists where they already appear <textarea name="playlists_note"></textarea></label>
+        <label>Fit score <input name="fit_score" placeholder="0–100, optional" /></label>
+        <label>Approved by <input name="approved_by" value="operator" /></label>
+        <button type="submit">Record comparison</button>
+      </form>
+    </article>
+  {% else %}
+    <p class="empty">No artists yet.</p>
+  {% endfor %}
+{% endblock %}

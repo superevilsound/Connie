@@ -181,7 +181,15 @@ def test_pull_analysis_playlists_and_unverified_candidates(session):
             baseline_listens=None,
             tracked_spend_cents=0,
         )
-    ops.set_playlist_selected(session, extra.id, True)
+    opened = ops.create_campaign(
+        session,
+        track_id=track.id,
+        platform="spotify",
+        name="Elzera focus",
+        target_date=TODAY,
+        baseline_listens=None,
+    )
+    ops.set_playlist_selected(session, opened.id, extra.id, True)
     ops.confirm_playlist_contact(
         session,
         extra.id,
@@ -200,6 +208,7 @@ def test_pull_analysis_playlists_and_unverified_candidates(session):
         baseline_listens=None,
         tracked_spend_cents=0,
     )
+    assert campaign.id == opened.id
     assert campaign.track_id == track.id
     lead = {item.playlist_id: item for item in campaign.leads}[extra.id]
     assert lead.status == "held"
@@ -235,7 +244,15 @@ def test_contact_search_and_paid_fee_stay_blocked(session):
         fee="paid",
         curator_name="Ada",
     )
-    ops.set_playlist_selected(session, playlist.id, True)
+    opened = ops.create_campaign(
+        session,
+        track_id=track.id,
+        platform="spotify",
+        name="Elzera focus",
+        target_date=TODAY,
+        baseline_listens=None,
+    )
+    ops.set_playlist_selected(session, opened.id, playlist.id, True)
     campaign = ops.launch_selected_campaign(
         session,
         track.id,
