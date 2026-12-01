@@ -433,3 +433,29 @@ class AuditEvent(Base):
     entity_id: Mapped[str] = mapped_column(String(80), default="")
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlaylistInsight(Base):
+    __tablename__ = "playlist_insights"
+    playlist_id: Mapped[int] = mapped_column(ForeignKey("playlists.id"), primary_key=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ManualSubmission(Base):
+    __tablename__ = "manual_submissions"
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), primary_key=True)
+    lead: Mapped[Lead] = relationship()
+    destination: Mapped[str] = mapped_column(Text)
+    submitted_on: Mapped[datetime] = mapped_column(Date)
+    due_on: Mapped[datetime] = mapped_column(Date)
+    replied_on: Mapped[datetime | None] = mapped_column(Date)
+    followed_on: Mapped[datetime | None] = mapped_column(Date)
+    placed_on: Mapped[datetime | None] = mapped_column(Date)
+    last_check: Mapped[str] = mapped_column(Text, default="")
+
+
+class CyanitePlaylistMatch(Base):
+    __tablename__ = "cyanite_playlist_matches"
+    track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id"), primary_key=True)
+    playlist_id: Mapped[int] = mapped_column(ForeignKey("playlists.id"), primary_key=True)

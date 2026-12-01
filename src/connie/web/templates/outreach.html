@@ -3,6 +3,7 @@
 {% block body %}
   {% if scoped %}
     {% include "campaign_nav.html" %}
+    {% include "submission_timeline.html" %}
   {% endif %}
   <section class="lede">
     <h1>Outreach</h1>
@@ -49,7 +50,7 @@
           <p>{{ lead.rank_reason }}</p>
         </section>
       {% else %}
-        <p class="empty">No pitch is waiting, sent, or replied.</p>
+        <p class="empty">No email pitches in this queue.</p>
       {% endfor %}
     </article>
     <article class="panel">
@@ -135,7 +136,7 @@
     <h2>Opt out</h2>
     <form method="post" action="/outreach/opt-out" class="inline">
       {% if campaign %}<input type="hidden" name="campaign" value="{{ campaign.id }}" />{% endif %}
-      <label>Address <input name="email" type="email" required /></label>
+      <label>Email <input name="email" type="email" required /></label>
       <button type="submit">Suppress for the whole roster</button>
     </form>
   </article>

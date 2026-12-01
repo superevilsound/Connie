@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import date, datetime, timezone
 
 from sqlalchemy import select
@@ -22,6 +23,8 @@ from connie.db.models import (
     Placement,
     PlatformId,
     Playlist,
+    PlaylistInsight,
+    CyanitePlaylistMatch,
     Policy,
     RankingRule,
     Release,
@@ -35,7 +38,8 @@ from connie.db.models import (
     utcnow,
 )
 from connie.domain.calendar import add_business_days, as_ny_date, next_business_morning
-from connie.discovery.contacts import find_public_contacts
+from connie.discovery.contacts import EMAIL, find_public_contacts
+from connie.discovery.playlist_insights import form_url
 from connie.discovery.cyanite import CyaniteClient, CyaniteMatches, LibraryTrackRef
 from connie.domain.legitimacy import classify_reply, looks_illegitimate, source_is_untrusted
 from connie.domain.metrics import (
@@ -1017,6 +1021,8 @@ def _pitch_groups(session: Session, track_id: int, placed_ids: set[int]) -> dict
         inbound = [message for message in pitch.messages if message.direction == "inbound"]
         groups[_pitch_stage(pitch, placed_ids)].append(
             {
+                "campaign_id": pitch.lead.campaign_id,
+                "simulated": any((a.provider_message_id or "").startswith("sim-") for a in pitch.attempts),
                 "playlist": pitch.lead.playlist.name,
                 "subject": pitch.subject,
                 "reply": inbound[-1].body if inbound else "",
@@ -1139,6 +1145,11 @@ def dashboard_for_track(session: Session, track_id: int, today: date | None = No
 
 
 def next_action(session: Session, campaign: Campaign, attention: int | None = None) -> tuple[str, str]:
+    from connie.services.submissions import timeline
+
+    due = sum(status == "Follow-up review due" for _, status, _ in timeline(session, campaign))
+    if due:
+        return f"/campaigns/{campaign.id}/outreach", f"Review {due} overdue submission{'s' if due != 1 else ''}"
     if attention is None:
         board = dashboard_for_track(session, campaign.track_id)
         attention = len(board["pitch_groups"]["sent"]) + len(board["pitch_groups"]["replied"])
@@ -1175,8 +1186,13 @@ def promotion_cards(
         if needle and needle not in board["artist"].name.lower() and needle not in board["track"].title.lower():
             continue
         report: PaceReport = board["report"]
-        waiting = len(board["pitch_groups"]["sent"]) + len(board["pitch_groups"]["replied"])
-        next_href, next_label = next_action(session, campaign, waiting)
+        from connie.services.submissions import timeline
+        history = timeline(session, campaign)
+        waiting = sum(status in {"Awaiting reply or placement", "Follow-up review due", "Follow-up recorded"} for _, status, _ in history)
+        attention = sum(status == "Follow-up review due" for _, status, _ in history)
+        legacy_sent = sum(row["campaign_id"] == campaign.id and not row["simulated"] for row in board["pitch_groups"]["sent"])
+        waiting += legacy_sent
+        next_href, next_label = next_action(session, campaign, attention or legacy_sent)
         cards.append(
             {
                 "id": campaign.id,
@@ -1192,8 +1208,8 @@ def promotion_cards(
                 "as_of": report.as_of,
                 "on_pace": board["on_pace"],
                 "playlists": board["confirmed_adds"],
-                "waiting": len(board["pitch_groups"]["sent"]),
-                "attention": waiting,
+                "waiting": waiting,
+                "attention": attention,
                 "status": label,
                 "next_href": next_href,
                 "next_label": next_label,
@@ -1419,6 +1435,12 @@ def _store_cyanite_songs(session: Session, track: Track, matches: CyaniteMatches
     return added
 
 
+def _link_match(session, track, playlist):
+    if session.get(CyanitePlaylistMatch, (track.id, playlist.id)) is None:
+        session.add(CyanitePlaylistMatch(track_id=track.id, playlist_id=playlist.id))
+        session.flush()
+
+
 def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMatches) -> int:
     added = 0
     for fit in matches.playlists:
@@ -1429,14 +1451,17 @@ def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMat
             select(Playlist).where(Playlist.platform == "spotify", Playlist.canonical_id == canonical)
         )
         if existing is not None:
-            if existing.source in {"", "manual"}:
+            if existing.source != "cyanite":
                 existing.source = "cyanite"
+            _link_match(session, track, existing)
+            existing.name = fit.name
+            existing.activity_note = fit.description
             _note_match(existing, track.title)
             if illegitimate:
                 existing.legitimacy = "illegitimate"
                 existing.illegitimate_reason = "Cyanite description offers artificial or guaranteed plays."
             continue
-        add_playlist(
+        playlist = add_playlist(
             session,
             platform="spotify",
             canonical_id=canonical,
@@ -1453,6 +1478,7 @@ def _store_cyanite_playlists(session: Session, track: Track, matches: CyaniteMat
             source="cyanite",
             remember_source=True,
         )
+        _link_match(session, track, playlist)
         added += 1
     return added
 
@@ -1483,6 +1509,8 @@ def _ensure_library_track(session: Session, ref: LibraryTrackRef) -> tuple[Track
         track = session.get(Track, linked.track_id)
         if track is None:
             raise ValueError("The Cyanite library id points at a missing track.")
+        if track.title == "Focus track" and ref.title:
+            track.title = _split_cyanite_title(ref.title)[1]
         track.is_focus = True
         return track, False
     if ref.external_id:
@@ -1494,6 +1522,8 @@ def _ensure_library_track(session: Session, ref: LibraryTrackRef) -> tuple[Track
             if track is None:
                 raise ValueError("The Spotify id points at a missing track.")
             _remember_cyanite_id(session, track.id, ref.library_id)
+            if track.title == "Focus track" and ref.title:
+                track.title = _split_cyanite_title(ref.title)[1]
             track.is_focus = True
             return track, False
     artist_name, song = _split_cyanite_title(ref.title)
@@ -1598,7 +1628,8 @@ def pull_cyanite_analysis(session: Session, track_id: int, client: CyaniteClient
         select(Campaign).where(Campaign.track_id == track.id, Campaign.platform == "spotify").order_by(Campaign.id.desc())
     )
     if campaign is not None:
-        rank_campaign(session, campaign.id)
+        matched = identified_playlists(session, track, source="cyanite")
+        rank_campaign(session, campaign.id, playlist_ids={row["playlist"].id for row in matched})
     notice = (
         f"Analysis saved. Cyanite returned {songs} similar songs and {playlists} playlist matches. "
         "Playlist matches stay unsendsable until a contact is confirmed."
@@ -1657,9 +1688,16 @@ def identified_playlists(
     contact: str = "",
 ) -> list[dict]:
     rows = []
+    unique_title = len(session.scalars(select(Track.id).where(Track.title == track.title)).all()) == 1
     for playlist in session.scalars(select(Playlist).where(Playlist.platform == "spotify")).all():
-        names = [part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()]
-        if track.title not in names:
+        if source == "cyanite":
+            linked = session.get(CyanitePlaylistMatch, (track.id, playlist.id))
+            legacy = not session.scalar(select(CyanitePlaylistMatch.track_id).where(
+                CyanitePlaylistMatch.playlist_id == playlist.id))
+            names = [part.strip() for part in (playlist.matching_tracks or "").split(",") if part.strip()]
+            if not linked and not (legacy and unique_title and track.title in names):
+                continue
+        elif track.title not in [part.strip() for part in (playlist.matching_tracks or "").split(",")]:
             continue
         if source and playlist.source != source:
             continue
@@ -1682,6 +1720,7 @@ def identified_playlists(
             {
                 "playlist": playlist,
                 "route": route,
+                "insight": session.get(PlaylistInsight, playlist.id),
                 "confirmed": confirmed,
                 "fee": route_fee,
             }
@@ -1692,9 +1731,11 @@ def identified_playlists(
         if sort == "contact":
             return (0 if row["confirmed"] else 1, playlist.name.lower())
         if sort == "listeners":
-            value = playlist.listener_count
+            bounds = row["insight"].details.get("listeners", {}) if row["insight"] else {}
+            value = bounds.get("min", playlist.listener_count)
         elif sort == "activity":
-            value = playlist.activity_score if playlist.activity_score else None
+            latest = row["insight"].details.get("last_add") if row["insight"] else None
+            value = date.fromisoformat(latest[:10]).toordinal() if latest else playlist.activity_score or None
         else:
             value = playlist.follower_count
         return (value is None, -(value or 0), playlist.name.lower())
@@ -1750,12 +1791,26 @@ def search_playlist_contact(session: Session, playlist_id: int, fetch=None) -> s
         raise ValueError("Playlist not found.")
     route = _latest_route(session, playlist.id)
     curator = route.curator.name if route is not None and route.curator is not None else playlist.owner_name
-    playlist.contact_candidates = find_public_contacts(playlist.name, curator, fetch=fetch)
+    insight = session.get(PlaylistInsight, playlist_id)
+    candidates = list(insight.details.get("routes", [])) if insight else []
+    description = playlist.activity_note or ""
+
+    for email in EMAIL.findall(description):
+        candidates.append({"url": "", "address": email, "title": "Email in playlist description", "kind": "email"})
+    for url in re.findall(r"https?://[^\s<>]+", description):
+        if form_url(url):
+            candidates.append({"url": url, "address": "", "title": "Link in playlist description", "kind": "form"})
+    if not candidates:
+        try:
+            candidates = find_public_contacts(playlist.name, curator, fetch=fetch)
+        except OSError as exc:
+            raise ValueError("Contact search is unavailable. Try again or enter the curator’s published submission route.") from exc
+    playlist.contact_candidates = candidates
     audit(session, "contact_search", "playlist", str(playlist.id), str(len(playlist.contact_candidates)))
     session.flush()
     return (
-        f"Found {len(playlist.contact_candidates)} public pages for {playlist.name}. "
-        "Confirm the address, whether it is an email or a form, and whether there is a fee."
+        f"Found {len(playlist.contact_candidates)} possible submission routes for {playlist.name}. "
+        "Review the curator and confirm the email or submission link."
     )
 
 
@@ -1775,8 +1830,12 @@ def confirm_playlist_contact(
         raise ValueError("Say whether the route is an email or a form.")
     if fee not in {"none", "paid", "unknown"}:
         raise ValueError("Record whether there is a fee.")
-    if not address.strip():
-        raise ValueError("Confirm an address before this playlist can be queued.")
+
+    address = address.strip()
+    if kind == "form" and not form_url(address):
+        raise ValueError("Enter the curator’s submission form URL.")
+    if kind == "email" and not EMAIL.fullmatch(address):
+        raise ValueError("Enter the curator’s submission email.")
     add_playlist(
         session,
         platform=playlist.platform,

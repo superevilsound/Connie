@@ -15,21 +15,22 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 connie init-db
-connie seed
 connie serve
 ```
 
 Open http://127.0.0.1:8000.
 
-`connie seed` creates Elzera, the String Garden release, and Spotify track `6n3DnARRFaXveC5nY7cpkh`. Comparisons, playlists, and the voice guide are entered in the desk. Connie does not invent them.
+For a separate development database only, `connie seed` creates Elzera, the String Garden release, and Spotify track `6n3DnARRFaXveC5nY7cpkh`. Comparisons, playlists, and the voice guide are entered in the desk. Connie does not invent them.
 
-In another terminal:
+Start a live library from **Library → Sync library** with your Cyanite credentials. Pull analysis for the recording. Campaign playlists use Cyanite matches. Previous keyword suggestions and manual research are excluded from this view. Keep development databases separate from the live database.
 
-```bash
-connie worker --once
-```
+### Live playlist research and manual submissions
 
-The Outreach screen can also run the simulator. Live sending stays off until a later phase connects the label mailbox.
+To enrich existing suggestions, set `ARTIST_TOOLS_API_KEY` in the local .env file (artist.tools Developer Access). Run `connie refresh-playlists` for a backfill. Run `connie refresh-playlists --watch` in another terminal for daily updates while the Mac is running. A single playlist can also be refreshed inside its campaign. The screen labels the provider and observation date. Estimated listener ranges describe the playlist’s audience. The song’s measured streams still come from reporting.
+
+Find contact checks the playlist’s known contact routes and description, then searches the web by playlist and owner when needed. Review the candidate and confirm its submission purpose. Open the form or use the curator email, submit externally, then click **Mark submitted manually**. This starts the campaign policy’s business-day clock (default seven). Record replies or follow-ups in Outreach. Lineup checks compare the exact Spotify recording ID and the playlist ID. A missing/partial lineup stays inconclusive.
+
+Submission platforms reviewed include [DailyPlaylists](https://feedback.dailyplaylists.com/en/help/articles/8992436-us-1-submitting-your-music), [Groover](https://groover.co/en/) and [SubmitHub](https://www.submithub.com/). They publish artist-facing flows. A public cross-platform submission API could not be verified. [artist.tools](https://artisttools.readme.io/reference/get_playlists-id) supplies research data and destination hints. Use confirmed destination links for submission.
 
 Set `CONNIE_OLLAMA_MODEL` only after checking this Mac’s chip and memory. Without it, Connie drafts from the approved voice guide and the verified facts for that playlist.
 

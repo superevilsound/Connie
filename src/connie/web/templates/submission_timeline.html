@@ -1,0 +1,17 @@
+{% if timeline %}
+<section class="panel">
+  <h2>Manual submissions</h2>
+  {% for item, status, age in timeline %}
+  <article>
+    <h3>{{ item.lead.playlist.name }}</h3>
+    <p>{{ status }} · submitted {{ item.submitted_on }} · {{ age }} days ago</p>
+    <p>{{ item.destination }}{% if status in ['Awaiting reply or placement','Follow-up review due'] %} · review on {{ item.due_on }}{% endif %}</p>
+    {% if item.last_check %}<p>{{ item.last_check }}</p>{% endif %}
+    {% if status != 'Placement observed' %}
+    {% if not item.replied_on %}<form method="post" action="/campaigns/{{ campaign.id }}/playlists/{{ item.lead.playlist_id }}/work/reply" hx-boost="false"><button>Record curator reply</button></form>{% endif %}
+    {% if status == 'Follow-up review due' %}<form method="post" action="/campaigns/{{ campaign.id }}/playlists/{{ item.lead.playlist_id }}/work/followup"><button>Mark followed up manually</button></form>{% endif %}
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endif %}

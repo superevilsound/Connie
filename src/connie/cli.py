@@ -30,6 +30,8 @@ def main() -> None:
     sub.add_parser("init-db", help="Create the local SQLite database")
     sub.add_parser("seed", help="Add Elzera, String Garden, and the focus track")
     sub.add_parser("serve", help="Run the localhost operator UI")
+    monitor = sub.add_parser("refresh-playlists", help="Refresh live Cyanite targets and check submitted songs")
+    monitor.add_argument("--watch", action="store_true", help="Repeat every 24 hours while the Mac is awake")
     worker = sub.add_parser("worker", help="Send approved simulated mail")
     worker.add_argument("--once", action="store_true", help="Process the queue and exit")
     worker.add_argument("--uncertain", action="store_true", help="Simulate an ambiguous provider accept")
@@ -46,6 +48,18 @@ def main() -> None:
             artist = seed_pilot(session)
             print(f"Seeded {artist.name}")
         return
+    if args.command == "refresh-playlists":
+        import time
+        from connie.services.submissions import refresh_all
+
+        _ensure_schema()
+        factory = make_session_factory(make_engine(database_url()))
+        while True:
+            for issue in refresh_all(factory):
+                print(issue, flush=True)
+            if not args.watch:
+                return
+            time.sleep(86400)
     if args.command == "worker":
         _ensure_schema()
         factory = make_session_factory(make_engine(database_url()))

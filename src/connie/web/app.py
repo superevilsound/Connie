@@ -22,7 +22,8 @@ from connie.db.session import create_schema, make_engine, make_session_factory
 from connie.drafts.base import OllamaDrafter, TemplateDrafter
 from connie.imports.csv_import import parse_date, parse_optional_int
 from connie.mail.simulator import SimulatedMailbox
-from connie.services import operations as ops
+from connie.services import operations as ops, submissions
+from connie.db.models import ManualSubmission
 from connie.worker.loop import run_available
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -247,7 +248,7 @@ def create_app(url: str | None = None) -> FastAPI:
             session,
             board["track"],
             sort=sort if sort in {"followers", "listeners", "activity", "contact"} else "followers",
-            source=source,
+            source="cyanite",
             legitimacy=legitimacy,
             fee=fee,
             contact=contact,
@@ -257,6 +258,7 @@ def create_app(url: str | None = None) -> FastAPI:
         for row in targets:
             lead = chosen.get(row["playlist"].id)
             row["selected"] = bool(lead and lead.selected)
+            row["submitted"] = lead and session.get(ManualSubmission, lead.id)
         return TEMPLATES.TemplateResponse(
             request,
             "track.html",
@@ -315,13 +317,14 @@ def create_app(url: str | None = None) -> FastAPI:
                 if track is not None:
                     ops._remember_cyanite_id(session, track.id, library_track_id.strip())
                     track.is_focus = True
-            try:
-                spotify = spotify_client_from_env()
-            except SpotifyError:
-                spotify = None
-            notice = ops.pull_cyanite_analysis(session, track_id, client_from_env(), spotify)
-            if spotify is None:
-                notice = f"{notice} Spotify credentials are not set, so extra playlist candidates were not searched."
+            notice = ops.pull_cyanite_analysis(session, track_id, client_from_env())
+            if os.getenv("ARTIST_TOOLS_API_KEY"):
+                for row in ops.identified_playlists(session, session.get(Track, track_id), source="cyanite"):
+                    try:
+                        submissions.refresh(session, row["playlist"])
+                    except ValueError as exc:
+                        notice += f" Analytics refresh incomplete: {exc}"
+                        break
         except (CyaniteError, ValueError) as exc:
             return go(f"/tracks/{track_id}", str(exc))
         return go(f"/tracks/{track_id}", notice)
@@ -451,10 +454,10 @@ def create_app(url: str | None = None) -> FastAPI:
         if campaign is None:
             return go("/", "Campaign not found.")
         board = ops.dashboard_for_track(session, campaign.track_id, date.today())
+        notice, watching = _placement_watch(session, campaign, notice)
         href, label = ops.next_action(session, campaign)
-        names = {lead.playlist.name for lead in campaign.leads}
         groups = {
-            stage: [pitch for pitch in pitches if pitch["playlist"] in names]
+            stage: [pitch for pitch in pitches if pitch["campaign_id"] == campaign.id and not pitch["simulated"]]
             for stage, pitches in board["pitch_groups"].items()
         }
         return TEMPLATES.TemplateResponse(
@@ -463,6 +466,8 @@ def create_app(url: str | None = None) -> FastAPI:
             {
                 "notice": notice,
                 "tab": "overview",
+                "placement_watch": watching,
+                "timeline": submissions.timeline(session, campaign),
                 "next_href": href,
                 "next_label": label,
                 **board,
@@ -494,12 +499,13 @@ def create_app(url: str | None = None) -> FastAPI:
         campaign = session.get(Campaign, campaign_id)
         if campaign is None:
             return go("/", "Campaign not found.")
+        notice, watching = _placement_watch(session, campaign, notice)
         board = ops.dashboard_for_track(session, campaign.track_id, date.today())
         targets = ops.identified_playlists(
             session,
             board["track"],
             sort=sort if sort in {"followers", "listeners", "activity", "contact"} else "followers",
-            source=source,
+            source="cyanite",
             legitimacy=legitimacy,
             fee=fee,
             contact=contact,
@@ -508,12 +514,14 @@ def create_app(url: str | None = None) -> FastAPI:
         for row in targets:
             lead = leads.get(row["playlist"].id)
             row["selected"] = bool(lead and lead.selected)
+            row["submitted"] = lead and session.get(ManualSubmission, lead.id)
         return TEMPLATES.TemplateResponse(
             request,
             "campaign_playlists.html",
             {
                 "notice": notice,
                 "tab": "playlists",
+                "placement_watch": watching,
                 "targets": targets,
                 "playlist_sort": sort,
                 "playlist_source": source,
@@ -538,12 +546,51 @@ def create_app(url: str | None = None) -> FastAPI:
             return go(f"/campaigns/{campaign_id}/playlists", str(exc))
         return go(f"/campaigns/{campaign_id}/playlists", notice)
 
+    @app.post("/campaigns/{campaign_id}/playlists/{playlist_id}/work/{action}")
+    def playlist_work(campaign_id: int, playlist_id: int, action: str, session: Session = Depends(session_dep)):
+        campaign = session.get(Campaign, campaign_id)
+        path = f"/campaigns/{campaign_id}/playlists"
+        if not campaign or campaign.status == "archived":
+            return go("/", "Open an active promotion first.")
+        matches = ops.identified_playlists(session, campaign.track, source="cyanite")
+        playlist = next((r["playlist"] for r in matches if r["playlist"].id == playlist_id), None)
+        if playlist is None:
+            return go(path, "This playlist is outside this song’s Cyanite results.")
+        try:
+            if action == "refresh":
+                data = submissions.refresh(session, playlist)
+                lead = next((row for row in campaign.leads if row.playlist_id == playlist.id and row.selected), None)
+                item = session.get(ManualSubmission, lead.id) if lead is not None else None
+                if item is not None and submissions.check(session, item, data):
+                    return go(path, f"Placement confirmed for {playlist.name}.")
+                return go(path, "Playlist analytics refreshed.")
+            if action == "submitted":
+                ops.set_playlist_selected(session, campaign.id, playlist.id, True)
+                submissions.record(session, campaign, playlist)
+            elif action in {"reply", "followup"}:
+                lead = ops.campaign_playlist(session, campaign.id, playlist.id)
+                item = session.get(ManualSubmission, lead.id)
+                if item is None:
+                    raise ValueError("Record the submission first.")
+                if action == "reply":
+                    item.replied_on = item.replied_on or submissions.today()
+                else:
+                    item.followed_on = item.followed_on or submissions.today()
+            else:
+                raise ValueError("Unknown playlist action.")
+        except ValueError as exc:
+            return go(path, str(exc))
+        return go(f"/campaigns/{campaign_id}/outreach", "Submission timeline updated.")
+
     @app.get("/campaigns/{campaign_id}/outreach", response_class=HTMLResponse)
     def campaign_outreach(campaign_id: int, request: Request, notice: str = "", session: Session = Depends(session_dep)):
         campaign = session.get(Campaign, campaign_id)
         if campaign is None:
             return go("/", "Campaign not found.")
+        notice, watching = _placement_watch(session, campaign, notice)
         context = _outreach_context(session, campaign, notice)
+        context["placement_watch"] = watching
+        context["timeline"] = submissions.timeline(session, campaign)
         context["scoped"] = True
         context["tab"] = "outreach"
         board = ops.dashboard_for_track(session, campaign.track_id, date.today())
@@ -871,6 +918,14 @@ def _outreach_context(session: Session, campaign: Campaign, notice: str) -> dict
         "voice": ops.current_voice(session),
         "scoped": False,
     }
+
+
+def _placement_watch(session: Session, campaign: Campaign, notice: str) -> tuple[str, bool]:
+    confirmed = submissions.watch_placements(session, campaign)
+    if confirmed:
+        notice = "Placement confirmed for " + ", ".join(confirmed) + "."
+    watching = bool(submissions.awaiting_placement(session, campaign)) and submissions.can_check_placement()
+    return notice, watching
 
 
 def _outreach_path(campaign: int | None) -> str:

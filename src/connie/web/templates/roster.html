@@ -63,7 +63,7 @@
                 {% if not query or query.lower() in track.title.lower() or query.lower() in artist.name.lower() %}
                   <li>
                     {% if track.artwork_url %}<img class="artwork" src="{{ track.artwork_url }}" alt="" />{% endif %}
-                    <strong>{{ track.title }}</strong>
+                    <strong>{{ 'Sync recording title from Cyanite' if track.title == 'Focus track' else track.title }}</strong>
                     <span class="meta">{{ artist.name }} · {{ release.title }}</span>
                     {% for ident in track.platform_ids if ident.platform == "spotify" %}
                       <span class="meta">{{ ident.external_id }}</span>
@@ -83,6 +83,6 @@
     {% endif %}
   {% endfor %}
   {% if not shown.any %}
-    <p class="empty">{% if artists %}No track matches this search.{% else %}No artists yet. Run <code>connie seed</code> for Elzera.{% endif %}</p>
+    <p class="empty">{% if artists %}No track matches this search.{% else %}No tracks yet. <a href="/library">Sync the Cyanite library</a>.{% endif %}</p>
   {% endif %}
 {% endblock %}

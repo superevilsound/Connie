@@ -100,105 +100,10 @@
     </ul>
   </article>
   <article class="panel">
-    <h2>Identified playlists</h2>
-    <form method="get" action="/tracks/{{ track.id }}" class="filters">
-      <label>Sort
-        <select name="sort">
-          {% for value, label in [("followers", "Followers"), ("listeners", "Listeners"), ("activity", "Recent activity"), ("contact", "Confirmed contact")] %}
-            <option value="{{ value }}" {% if playlist_sort == value %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Source
-        <select name="source">
-          <option value="">Any</option>
-          {% for value in ["cyanite", "spotify_keyword", "manual"] %}
-            <option value="{{ value }}" {% if playlist_source == value %}selected{% endif %}>{{ value }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Legitimacy
-        <select name="legitimacy">
-          <option value="">Any</option>
-          {% for value in ["legitimate", "unknown", "suspicious", "illegitimate"] %}
-            <option value="{{ value }}" {% if playlist_legitimacy == value %}selected{% endif %}>{{ value }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Fee
-        <select name="fee">
-          <option value="">Any</option>
-          {% for value in ["none", "paid", "unknown"] %}
-            <option value="{{ value }}" {% if playlist_fee == value %}selected{% endif %}>{{ value }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>Contact
-        <select name="contact">
-          <option value="">Any</option>
-          <option value="confirmed" {% if playlist_contact == "confirmed" %}selected{% endif %}>Confirmed</option>
-          <option value="missing" {% if playlist_contact == "missing" %}selected{% endif %}>Not confirmed</option>
-        </select>
-      </label>
-      <button type="submit">Filter</button>
-    </form>
-    {% for row in targets %}
-      <section class="lead {% if row.playlist.legitimacy == 'illegitimate' %}bad{% endif %}">
-        <h3>
-          {{ row.playlist.name }}
-          <span class="tag">{{ row.playlist.source or "manual" }}</span>
-          {% if row.playlist.unverified %}<span class="tag">artist not verified</span>{% endif %}
-          {% if row.selected %}<span class="tag">selected</span>{% endif %}
-        </h3>
-        <p class="meta">
-          Followers {{ row.playlist.follower_count if row.playlist.follower_count is not none else "unknown" }}
-          · listeners {{ row.playlist.listener_count if row.playlist.listener_count is not none else "unknown" }}
-          · activity {{ row.playlist.activity_score if row.playlist.activity_score else "unknown" }}
-          · {{ row.playlist.legitimacy }}
-          · contact {{ "confirmed" if row.confirmed else "not confirmed" }}
-          · fee {{ row.fee }}
-        </p>
-        {% if row.playlist.unverified %}<p>The similar artist was not verified on this playlist.</p>{% endif %}
-        {% if row.playlist.activity_note %}<p class="meta">{{ row.playlist.activity_note }}</p>{% endif %}
-        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/select" class="inline">
-          <input type="hidden" name="selected" value="{{ 'no' if row.selected else 'yes' }}" />
-          <button type="submit">{{ "Remove" if row.selected else "Select" }}</button>
-        </form>
-        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/contact" class="inline">
-          <button type="submit">Find contact</button>
-        </form>
-        {% if row.playlist.contact_candidates %}
-          <ul class="plain">
-            {% for candidate in row.playlist.contact_candidates %}
-              <li>
-                {% if candidate.url %}<a href="{{ candidate.url }}">{{ candidate.title or candidate.url }}</a>{% endif %}
-                {% if candidate.address %}· {{ candidate.address }}{% endif %}
-              </li>
-            {% endfor %}
-          </ul>
-        {% endif %}
-        <form method="post" action="/tracks/{{ track.id }}/playlists/{{ row.playlist.id }}/confirm" class="stack">
-          <label>Address <input name="address" value="{{ row.route.address if row.route else '' }}" required /></label>
-          <label>Route
-            <select name="kind">
-              <option value="email">Email</option>
-              <option value="form">Form</option>
-            </select>
-          </label>
-          <label>Fee
-            <select name="fee" required>
-              <option value="unknown">Unknown</option>
-              <option value="none">No fee</option>
-              <option value="paid">Paid</option>
-            </select>
-          </label>
-          <label>Curator <input name="curator_name" value="{{ row.playlist.owner_name }}" /></label>
-          <button type="submit">Confirm contact</button>
-        </form>
-      </section>
-    {% else %}
-      <p class="empty">No identified playlists for this filter. Pull analysis to load Cyanite matches.</p>
-    {% endfor %}
+    <h2>Matched playlists</h2>
+    {% if open_campaign %}<a href="/campaigns/{{ open_campaign.id }}/playlists">Open campaign playlists and submission routes</a>
+    {% elif campaign %}<a href="/campaigns/{{ campaign.id }}/playlists">Open campaign playlists and submission routes</a>
+    {% else %}<a href="/tracks/{{ track.id }}/promote">Open a promotion for this song</a>{% endif %}
   </article>
   <article class="panel">
     <h2>Pitches and replies</h2>

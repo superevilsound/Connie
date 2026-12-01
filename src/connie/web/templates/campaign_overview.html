@@ -2,6 +2,7 @@
 {% block title %}{{ track.title }}{% endblock %}
 {% block body %}
   {% include "campaign_nav.html" %}
+    {% include "submission_timeline.html" %}
   <section class="stats">
     <article>
       <h2>Lifetime</h2>
@@ -36,7 +37,7 @@
         </ul>
       {% endif %}
     {% endfor %}
-    {% if not moving %}
+    {% if not moving and not timeline %}
       <p class="empty">Nothing is in motion yet.</p>
     {% endif %}
   </article>
